@@ -11,14 +11,14 @@ ATF (BL33) ──> ukiefi ──> ukiboot ──> UKI ──> Linux
 ```
 
 1. **ATF** loads `ukiefi` as its BL33 non-secure payload.
-2. **ukiefi** initializes the MMU, PCI/virtio-blk, and constructs a mock UEFI System Table.
+2. **ukiefi** initializes the MMU, virtio-blk (MMIO or PCI), and constructs a mock UEFI System Table.
 3. **ukiboot** (`\EFI\BOOT\BOOTAA64.EFI`) runs on top of that UEFI environment, selects the active A/B slot, and chain-loads the UKI.
 4. **Linux** boots from the Unified Kernel Image.
 
 ## Key Features
 
 * **Minimal UEFI surface:** Provides just enough Boot Services (`LoadImage`, `StartImage`, `CalculateCrc32`, Block I/O, Partition Info) to satisfy `ukiboot` without the overhead of EDK2/OVMF.
-* **AArch64 native:** MMU setup, SIMD enable, PL011 serial, PL031 RTC, and ECAM PCI -- all targeting the QEMU `virt` machine.
+* **AArch64 native:** MMU setup, SIMD enable, PL011 serial, PL031 RTC, virtio-blk (MMIO and PCI) -- all targeting the QEMU `virt` machine.
 * **UKI interception:** Detects Unified Kernel Images at `LoadImage` time and can bypass the EFI stub to boot Linux natively for maximum speed.
 
 ## Getting Started
@@ -53,16 +53,27 @@ The easiest way to run is via the built-in Cargo runner:
 cargo run --release -- flash.bin disk.qcow2
 ```
 
+By default the runner uses **virtio-MMIO** transport. To use **virtio-PCI** instead, set the `VIRTIO_TRANSPORT` environment variable:
+
+```bash
+VIRTIO_TRANSPORT=pci cargo run --release -- flash.bin disk.qcow2
+```
+
 Or invoke QEMU directly:
 
 ```bash
 qemu-system-aarch64 \
     -nographic -machine virt,secure=on -cpu cortex-a57 -m 1024 -smp 2 \
+    -global virtio-mmio.force-legacy=false \
     -drive if=pflash,format=raw,unit=0,file=flash.bin \
     -device loader,file=./target/aarch64-unknown-none/release/ukiefi,addr=0x40600000 \
     -drive id=os,file=disk.qcow2,if=none \
-    -device virtio-blk-pci,drive=os,disable-legacy=on,disable-modern=off
+    -device virtio-blk-device,drive=os
 ```
+
+> **Note:** QEMU's `virt` machine defaults to virtio-MMIO v1 (legacy). The
+> `-global virtio-mmio.force-legacy=false` flag is required to use the modern
+> v2 transport that ukiefi expects.
 
 ## Documentation
 

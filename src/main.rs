@@ -48,6 +48,7 @@ mod rtc_pl031;
 mod time;
 mod uart_pl011;
 mod virtio;
+mod virtio_mmio;
 
 #[cfg(feature = "log-panic")]
 #[panic_handler]
@@ -68,6 +69,11 @@ const VIRTIO_PCI_BLOCK_DEVICE_ID: u16 = 0x1042;
 /// Default PCI 32-bit BAR allocation window when FDT doesn't provide one.
 const PCI_BAR_POOL_START: u64 = 0x1000_0000;
 const PCI_BAR_POOL_END: u64 = 0x3eff_ffff;
+
+/// QEMU virt machine: 32 virtio-MMIO slots starting at 0x0a000000, each 0x200.
+const VIRTIO_MMIO_BASE: u64 = 0x0a00_0000;
+const VIRTIO_MMIO_SIZE: u64 = 0x200;
+const VIRTIO_MMIO_COUNT: u64 = 32;
 
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -170,6 +176,13 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
 fn main(info: &dyn bootinfo::Info) -> ! {
     log::info!("Booting ukiefi v{} ({})", env!("CARGO_PKG_VERSION"), info.name());
 
+    boot_via_pci(info);
+    boot_via_mmio(info);
+
+    panic!("Unable to boot from any virtio-blk device")
+}
+
+fn boot_via_pci(info: &dyn bootinfo::Info) {
     let mut next_address = info.pci_bar_memory().map(|m| m.addr).or(Some(PCI_BAR_POOL_START));
     let max_address = info.pci_bar_memory().map(|m| m.addr + m.size).or(Some(PCI_BAR_POOL_END));
 
@@ -189,6 +202,15 @@ fn main(info: &dyn bootinfo::Info) -> ! {
             boot_from_device(&mut device, info).is_ok()
         },
     );
+}
 
-    panic!("Unable to boot from any virtio-blk device")
+fn boot_via_mmio(info: &dyn bootinfo::Info) {
+    for i in 0..VIRTIO_MMIO_COUNT {
+        let base = VIRTIO_MMIO_BASE + i * VIRTIO_MMIO_SIZE;
+        let mut transport = virtio_mmio::VirtioMmioTransport::new(base, VIRTIO_MMIO_SIZE);
+        let mut device = block::VirtioBlockDevice::new(&mut transport);
+        if boot_from_device(&mut device, info).is_ok() {
+            return;
+        }
+    }
 }

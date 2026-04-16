@@ -24,11 +24,10 @@ impl MemoryRegion {
 
     /// Expose a section of the memory region as a slice
     pub fn as_mut_slice<T>(&mut self, offset: u64, length: u64) -> &mut [T] {
-        let end = offset + length * core::mem::size_of::<T>() as u64;
         debug_assert!(
-            end <= self.length,
-            "as_mut_slice OOB: base={:#x} offset={:#x} len={:#x} sizeof={} end={:#x} region_len={:#x}",
-            self.base, offset, length, core::mem::size_of::<T>(), end, self.length
+            (offset + (length * core::mem::size_of::<T>() as u64)) <= self.length,
+            "as_mut_slice OOB: base={:#x} off={:#x} len={length:#x} sizeof={} region={:#x}",
+            self.base, offset, core::mem::size_of::<T>(), self.length
         );
         unsafe { core::slice::from_raw_parts_mut((self.base + offset) as *mut T, length as usize) }
     }
