@@ -91,7 +91,7 @@ fn boot_from_device(
     info: &dyn bootinfo::Info,
 ) -> Result<(), Error> {
     if let Err(err) = device.init() {
-        log::error!("Error configuring block device: {err:?}");
+        log::trace!("Error configuring block device: {err:?}");
         return Err(Error::Virtio(err));
     }
     log::trace!(
