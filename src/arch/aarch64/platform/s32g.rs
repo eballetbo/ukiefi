@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2025-2026 The UKIEFI Authors
+
+//! Platform constants for NXP S32G SoC (bare-metal, ATF BL33).
+//!
+//! ATF loads ukiefi as BL33 from FIP on eMMC, entering at EL2 with the
+//! FDT pointer in x0.  The default BL33 entry point is `0xF8FA_0000`
+//! (configurable via `BL33_ENTRYPOINT` in ATF build).
+//!
+//! Reference: `third-party/atf-nxp-auto/plat/nxp/s32/s32cc/include/s32cc_platform_def.h`
+
+/// MMIO region: 0x0 .. DRAM_BASE.
+/// Covers all S32G peripherals (LinFlexD, USDHC, GIC, etc.).
+pub const MMIO_START: usize = 0x0000_0000;
+pub const MMIO_END: usize = 0x8000_0000;
+
+/// LinFlexD UART base addresses.
+pub const LINFLEX0_BASE: usize = 0x401C_8000;
+#[allow(dead_code)]
+pub const LINFLEX1_BASE: usize = 0x401C_C000;
+
+/// Default UART: LinFlexD0 (matches ATF `S32_LINFLEX_MODULE = 0`).
+/// Exposed as `PL011_BASE` for layout.rs compatibility; the actual driver
+/// selected at compile time is LinFlexD, not PL011.
+pub const PL011_BASE: usize = LINFLEX0_BASE;
+
+/// No PL031 RTC on S32G.
+pub const PL031_BASE: Option<usize> = None;
+
+/// DRAM starts at 0x8000_0000 (first 2 GiB bank).
+#[allow(dead_code)]
+pub const DRAM_BASE: usize = MMIO_END;
+
+/// Virtual address space ceiling for page tables (2 TiB).
+pub const VA_END: usize = 0x20_000_000_000;
+
+/// USDHC base address and size.
+#[allow(dead_code)]
+pub const USDHC_BASE: u64 = 0x402F_0000;
+#[allow(dead_code)]
+pub const USDHC_SIZE: u64 = 0x1_0000;
+
+/// USDHC peripheral clock frequency (Hz).
+/// Must match the clock configured by ATF (typically SDHC module clock).
+#[allow(dead_code)]
+pub const USDHC_CLK_HZ: u64 = 200_000_000;
+
+/// LinFlexD baud clock frequency (Hz), as configured by ATF.
+#[allow(dead_code)]
+pub const UART_CLOCK_HZ: u64 = 125_000_000;
+
+/// No virtio on bare-metal S32G.
+pub const VIRTIO_MMIO_BASE: u64 = 0;
+pub const VIRTIO_MMIO_SIZE: u64 = 0;
+pub const VIRTIO_MMIO_COUNT: u64 = 0;
+
+/// No PCI on this platform; kept for compilation.
+#[allow(dead_code)]
+pub const PCI_BAR_POOL_START: u64 = 0;
+#[allow(dead_code)]
+pub const PCI_BAR_POOL_END: u64 = 0;

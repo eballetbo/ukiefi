@@ -12,3 +12,8 @@ pub use qemu_virt::*;
 mod qnx;
 #[cfg(feature = "platform-qnx")]
 pub use qnx::*;
+
+#[cfg(feature = "platform-s32g")]
+mod s32g;
+#[cfg(feature = "platform-s32g")]
+pub use s32g::*;
