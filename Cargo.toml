@@ -11,6 +11,11 @@ name = "ukiefi-qemu"
 path = "src/main.rs"
 required-features = ["platform-qemu"]
 
+[[bin]]
+name = "ukiefi-qnx"
+path = "src/main.rs"
+required-features = ["platform-qnx"]
+
 # panic = "abort" is needed here to make "cargo check" and "cargo clippy" run without errors.
 [profile.dev]
 panic = "abort"
@@ -32,6 +37,7 @@ efi-var = []
 
 # Platform selection (exactly one must be enabled)
 platform-qemu = []
+platform-qnx = []
 
 [dependencies]
 bitflags = { version = "2.11.0", default-features = false }

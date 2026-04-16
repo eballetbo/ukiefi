@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2025-2026 The UKIEFI Authors
+#
+# Reference QVM configuration for running ukiefi as a QNX Hypervisor 7.1
+# guest.
+#
+# Addresses must match the platform constants in:
+#   src/arch/aarch64/platform/qnx.rs
+#   aarch64-unknown-none-qnx.ld
+#
+# Build ukiefi for this target with:
+#   cargo build --release --no-default-features \
+#     --features "log-serial,log-panic,platform-qnx"
+
+system ukiefi-guest
+cpu sched 80
+ram 0x40000000,512m
+
+# --- PL011 UART ----------------------------------------------------
+# Must match PL011_BASE in qnx.rs.
+# In the DT, SPIs are numbered from 0; hardware IRQs start at 32.
+# <0 1 4> means SPI 1 -> GIC IRQ 33
+vdev pl011 loc 0x09000000 intr gic:33
+
+# --- virtio-blk (MMIO transport) -----------------------------------
+# Must match VIRTIO_MMIO_BASE in qnx.rs.
+# <0 16 4> means SPI 16 -> GIC IRQ 48
+vdev virtio-blk loc 0x0a000000 intr gic:48 hostdev /dev/sd0t131
+
+# --- Firmware image -------------------------------------------------
+# Load the ukiefi binary at PAYLOAD_START defined in the linker script
+# (0x4040_0000).  QNX Hypervisor generates a DTB and places it in
+# guest memory; ukiefi reads the FDT pointer from x0 at entry.
+guest load 0x40400000,ukiefi-qnx

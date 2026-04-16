@@ -7,3 +7,6 @@ build-std-features = ["compiler-builtins-mem"]
 
 [target.aarch64-unknown-none]
 runner = "./qemu-runner.sh"
+
+[alias]
+build-qnx = "build --no-default-features --features log-serial,log-panic,platform-qnx"

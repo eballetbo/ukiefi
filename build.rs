@@ -4,8 +4,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=aarch64-unknown-none.json");
     println!("cargo:rerun-if-changed=aarch64-unknown-none.ld");
+    println!("cargo:rerun-if-changed=aarch64-unknown-none-qnx.ld");
 
-    let ld_script = "aarch64-unknown-none.ld";
+    let ld_script = if cfg!(feature = "platform-qnx") {
+        "aarch64-unknown-none-qnx.ld"
+    } else {
+        "aarch64-unknown-none.ld"
+    };
 
     println!("cargo:rustc-link-arg=--script={ld_script}");
 }

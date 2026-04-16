@@ -3,7 +3,8 @@
 
 //! Virtio transport over MMIO (virtio-mmio), as defined in the virtio spec
 //! section 4.2.  Used on platforms that expose virtio devices as memory-mapped
-//! regions (e.g. QEMU `-device virtio-blk-device`).
+//! regions (e.g. QEMU `-device virtio-blk-device` or QNX Hypervisor
+//! `vdev virtio-blk loc …`).
 
 use crate::mem::MemoryRegion;
 use crate::virtio::{Error as VirtioError, VirtioTransport};

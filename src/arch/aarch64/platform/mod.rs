@@ -7,3 +7,8 @@
 mod qemu_virt;
 #[cfg(feature = "platform-qemu")]
 pub use qemu_virt::*;
+
+#[cfg(feature = "platform-qnx")]
+mod qnx;
+#[cfg(feature = "platform-qnx")]
+pub use qnx::*;
