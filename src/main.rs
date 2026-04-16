@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright © 2019 Intel Corporation
+// Copyright (C) 2025-2026 The UKIEFI Authors
+
+//! # ukiefi -- Minimal UEFI firmware for AArch64
+//!
+//! ## Error handling convention
+//!
+//! * **`panic!`** indicates a firmware bug or an invariant violation that cannot
+//!   be recovered from (e.g. corrupted allocator state, failed identity-map
+//!   setup). The system halts.
+//! * **`Result<_, Error>`** is used in the boot path (`boot_from_device`) where
+//!   the caller can try the next device.
+//! * **EFI `Status` codes** are returned from UEFI service callbacks, matching
+//!   the UEFI specification error model.
+
+#![feature(stmt_expr_attributes)]
+#![feature(sync_unsafe_cell)]
+#![no_std]
+#![no_main]
+#![cfg_attr(not(feature = "log-serial"), allow(unused_variables, unused_imports))]
+
+use core::panic::PanicInfo;
+
+use crate::arch::aarch64::layout::code_range;
+
+#[macro_use]
+mod serial;
+
+#[macro_use]
+mod common;
+
+mod arch;
+mod block;
+mod bootinfo;
+mod efi;
+mod fat;
+mod fdt;
+mod fdt_patcher;
+mod layout;
+mod logger;
+mod mem;
+mod part;
+mod pci;
+mod pe;
+mod rtc;
+mod rtc_pl031;
+mod time;
+mod uart_pl011;
+mod virtio;
+
+#[cfg(feature = "log-panic")]
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    log!("PANIC: {}", info);
+    loop {}
+}
+
+#[cfg(not(feature = "log-panic"))]
+#[panic_handler]
+fn panic(_: &PanicInfo) -> ! {
+    loop {}
+}
+
+const VIRTIO_PCI_VENDOR_ID: u16 = 0x1af4;
+const VIRTIO_PCI_BLOCK_DEVICE_ID: u16 = 0x1042;
+
+/// Default PCI 32-bit BAR allocation window when FDT doesn't provide one.
+const PCI_BAR_POOL_START: u64 = 0x1000_0000;
+const PCI_BAR_POOL_END: u64 = 0x3eff_ffff;
+
+#[allow(dead_code)]
+#[derive(Debug)]
+enum Error {
+    Virtio(virtio::Error),
+    Partition(part::Error),
+    Fat(fat::Error),
+    Pe(pe::Error),
+    ImageTooLarge,
+}
+
+fn boot_from_device(
+    device: &mut block::VirtioBlockDevice,
+    info: &dyn bootinfo::Info,
+) -> Result<(), Error> {
+    if let Err(err) = device.init() {
+        log::error!("Error configuring block device: {err:?}");
+        return Err(Error::Virtio(err));
+    }
+    log::trace!(
+        "Virtio block device configured, capacity: {} sectors",
+        device.get_capacity()
+    );
+
+    let (start, end) = match part::find_efi_partition(device) {
+        Ok(p) => p,
+        Err(err) => {
+            log::error!("Failed to find EFI partition: {err:?}");
+            return Err(Error::Partition(err));
+        }
+    };
+    log::trace!("Found EFI partition");
+
+    let mut f = fat::Filesystem::new(device, start, end);
+    if let Err(err) = f.init() {
+        log::error!("Failed to create filesystem: {err:?}");
+        return Err(Error::Fat(err));
+    }
+    log::trace!("Filesystem ready");
+    log::trace!("Using EFI boot");
+
+    let mut file = match f.open(efi::EFI_BOOT_PATH) {
+        Ok(file) => file,
+        Err(err) => {
+            log::error!("Failed to load default EFI binary: {err:?}");
+            return Err(Error::Fat(err));
+        }
+    };
+    log::info!("Found bootloader: {}", efi::EFI_BOOT_PATH);
+
+    let mut l = pe::Loader::new(&mut file);
+
+    let (entry_addr, load_addr, size) = match l.load(info.kernel_load_addr()) {
+        Ok(load_info) => load_info,
+        Err(err) => {
+            log::error!("Error loading executable: {err:?}");
+            return Err(Error::Pe(err));
+        }
+    };
+
+    if code_range().start < (info.kernel_load_addr() + size) as usize {
+        log::error!("Error Boot Image is too large");
+        return Err(Error::ImageTooLarge);
+    }
+
+    log::trace!("Executable loaded");
+    efi::efi_exec(entry_addr, load_addr, size, info, &f, device);
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn rust64_start(x0: *const u8) -> ! {
+    arch::aarch64::simd::setup_simd();
+    arch::aarch64::paging::setup();
+
+    // Use atomic operation before MMU enabled may cause exception, see https://www.ipshop.xyz/5909.html
+    serial::PORT.borrow_mut().init();
+    logger::init();
+    log::trace!("SIMD, MMU, serial initialized");
+
+    let info = fdt::StartInfo::new(
+        x0,
+        Some(arch::aarch64::layout::map::dram::ACPI_START as u64),
+        arch::aarch64::layout::map::dram::KERNEL_START as u64,
+        &crate::arch::aarch64::layout::MEM_LAYOUT[..],
+        None,
+    );
+
+    if let Some((base, length)) = info.find_compatible_region(&["pci-host-ecam-generic"]) {
+        log::trace!("PCI ECAM at {:#x}, length {:#x}", base as u64, length);
+        pci::init(base as u64, length as u64);
+    } else {
+        log::warn!("No pci-host-ecam-generic node found in FDT, skipping PCI init");
+    }
+
+    main(&info)
+}
+
+
+fn main(info: &dyn bootinfo::Info) -> ! {
+    log::info!("Booting ukiefi v{} ({})", env!("CARGO_PKG_VERSION"), info.name());
+
+    let mut next_address = info.pci_bar_memory().map(|m| m.addr).or(Some(PCI_BAR_POOL_START));
+    let max_address = info.pci_bar_memory().map(|m| m.addr + m.size).or(Some(PCI_BAR_POOL_END));
+
+    pci::with_devices(
+        VIRTIO_PCI_VENDOR_ID,
+        VIRTIO_PCI_BLOCK_DEVICE_ID,
+        |mut pci_device| {
+            pci_device.init();
+
+            next_address = pci_device.allocate_bars(next_address);
+            if next_address > max_address {
+                panic!("PCI BAR allocation space exceeded")
+            }
+
+            let mut pci_transport = pci::VirtioPciTransport::new(pci_device);
+            let mut device = block::VirtioBlockDevice::new(&mut pci_transport);
+            boot_from_device(&mut device, info).is_ok()
+        },
+    );
+
+    panic!("Unable to boot from any virtio-blk device")
+}

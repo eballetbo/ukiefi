@@ -1,0 +1,39 @@
+[package]
+name = "ukiefi"
+version = "0.5.0"
+authors = ["The UKIEFI Authors"]
+edition = "2021"
+
+# panic = "abort" is needed here to make "cargo check" and "cargo clippy" run without errors.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+
+[features]
+default = ["log-serial", "log-panic"]
+# Have the log! macro write to serial output. Disabling this significantly
+# reduces code size, but makes debugging essentially impossible
+log-serial = []
+# Log panics to serial output. Disabling this (without disabling log-serial)
+# gets you most of the code size reduction, without losing _all_ debugging.
+log-panic = ["log-serial"]
+
+efi-var = []
+
+[dependencies]
+bitflags = { version = "2.11.0", default-features = false }
+atomic_refcell = "0.1.13"
+r-efi = { version = "6.0.0" }
+heapless = { version = "0.9.2", default-features = false }
+log = { version = "0.4.29", default-features = false, features = ["release_max_level_error"] }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+tock-registers = "0.10.1"
+aarch64-cpu = "11.2.0"
+fdt = "0.1.5"
+
+[patch.crates-io]
+r-efi = { path = "../r-efi" }
