@@ -35,7 +35,7 @@ The target and `build-std` settings are configured in `.cargo/config.toml`, so a
 cargo build --release
 ```
 
-The compiled firmware binary will be at `target/aarch64-unknown-none/release/ukiefi`.
+The compiled firmware binary will be at `target/aarch64-unknown-none/release/ukiefi-qemu`.
 
 > **Note:** `cargo test` is not supported. The `build-std = ["core"]` setting
 > required for cross-compiling this `no_std` binary conflicts with the test
@@ -66,7 +66,7 @@ qemu-system-aarch64 \
     -nographic -machine virt,secure=on -cpu cortex-a57 -m 1024 -smp 2 \
     -global virtio-mmio.force-legacy=false \
     -drive if=pflash,format=raw,unit=0,file=flash.bin \
-    -device loader,file=./target/aarch64-unknown-none/release/ukiefi,addr=0x40600000 \
+    -device loader,file=./target/aarch64-unknown-none/release/ukiefi-qemu,addr=0x40600000 \
     -drive id=os,file=disk.qcow2,if=none \
     -device virtio-blk-device,drive=os
 ```

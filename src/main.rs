@@ -63,17 +63,18 @@ fn panic(_: &PanicInfo) -> ! {
     loop {}
 }
 
+use crate::arch::aarch64::platform;
+
+#[cfg(feature = "platform-qemu")]
 const VIRTIO_PCI_VENDOR_ID: u16 = 0x1af4;
+#[cfg(feature = "platform-qemu")]
 const VIRTIO_PCI_BLOCK_DEVICE_ID: u16 = 0x1042;
 
+#[cfg(feature = "platform-qemu")]
 /// Default PCI 32-bit BAR allocation window when FDT doesn't provide one.
-const PCI_BAR_POOL_START: u64 = 0x1000_0000;
-const PCI_BAR_POOL_END: u64 = 0x3eff_ffff;
-
-/// QEMU virt machine: 32 virtio-MMIO slots starting at 0x0a000000, each 0x200.
-const VIRTIO_MMIO_BASE: u64 = 0x0a00_0000;
-const VIRTIO_MMIO_SIZE: u64 = 0x200;
-const VIRTIO_MMIO_COUNT: u64 = 32;
+const PCI_BAR_POOL_START: u64 = platform::PCI_BAR_POOL_START;
+#[cfg(feature = "platform-qemu")]
+const PCI_BAR_POOL_END: u64 = platform::PCI_BAR_POOL_END;
 
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -162,6 +163,7 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
         None,
     );
 
+    #[cfg(feature = "platform-qemu")]
     if let Some((base, length)) = info.find_compatible_region(&["pci-host-ecam-generic"]) {
         log::trace!("PCI ECAM at {:#x}, length {:#x}", base as u64, length);
         pci::init(base as u64, length as u64);
@@ -176,12 +178,15 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
 fn main(info: &dyn bootinfo::Info) -> ! {
     log::info!("Booting ukiefi v{} ({})", env!("CARGO_PKG_VERSION"), info.name());
 
+    #[cfg(feature = "platform-qemu")]
     boot_via_pci(info);
+
     boot_via_mmio(info);
 
     panic!("Unable to boot from any virtio-blk device")
 }
 
+#[cfg(feature = "platform-qemu")]
 fn boot_via_pci(info: &dyn bootinfo::Info) {
     let mut next_address = info.pci_bar_memory().map(|m| m.addr).or(Some(PCI_BAR_POOL_START));
     let max_address = info.pci_bar_memory().map(|m| m.addr + m.size).or(Some(PCI_BAR_POOL_END));
@@ -205,9 +210,9 @@ fn boot_via_pci(info: &dyn bootinfo::Info) {
 }
 
 fn boot_via_mmio(info: &dyn bootinfo::Info) {
-    for i in 0..VIRTIO_MMIO_COUNT {
-        let base = VIRTIO_MMIO_BASE + i * VIRTIO_MMIO_SIZE;
-        let mut transport = virtio_mmio::VirtioMmioTransport::new(base, VIRTIO_MMIO_SIZE);
+    for i in 0..platform::VIRTIO_MMIO_COUNT {
+        let base = platform::VIRTIO_MMIO_BASE + i * platform::VIRTIO_MMIO_SIZE;
+        let mut transport = virtio_mmio::VirtioMmioTransport::new(base, platform::VIRTIO_MMIO_SIZE);
         let mut device = block::VirtioBlockDevice::new(&mut transport);
         if boot_from_device(&mut device, info).is_ok() {
             return;

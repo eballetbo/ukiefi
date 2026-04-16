@@ -4,5 +4,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=aarch64-unknown-none.json");
     println!("cargo:rerun-if-changed=aarch64-unknown-none.ld");
-}
 
+    let ld_script = "aarch64-unknown-none.ld";
+
+    println!("cargo:rustc-link-arg=--script={ld_script}");
+}

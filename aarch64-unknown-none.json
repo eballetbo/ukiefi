@@ -15,7 +15,6 @@
   "target-pointer-width": "64",
   "pre-link-args": {
     "gnu-lld": [
-      "--script=aarch64-unknown-none.ld",
       "--oformat=binary"
     ]
   }

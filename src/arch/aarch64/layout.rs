@@ -11,6 +11,7 @@ use core::{
 use crate::layout::{MemoryAttribute, MemoryDescriptor, MemoryLayout};
 
 use super::paging::*;
+use super::platform;
 
 extern "Rust" {
     static code_start: UnsafeCell<()>;
@@ -22,16 +23,22 @@ extern "Rust" {
 }
 
 pub mod map {
-    // Create page table for 2T
-    pub const END: usize = 0x20_000_000_000;
+    use super::platform;
 
-    // Firmware region won't be used by this firmware, so merge it into mmio region
-    // is harmless and better for management.
+    pub const END: usize = platform::VA_END;
+
     pub mod mmio {
-        pub const START: usize = 0x0000_0000;
-        pub const PL011_START: usize = 0x0900_0000;
-        pub const PL031_START: usize = 0x0901_0000;
-        pub const END: usize = 0x4000_0000;
+        use super::platform;
+        pub const START: usize = platform::MMIO_START;
+        pub const PL011_START: usize = platform::PL011_BASE;
+        #[allow(dead_code)]
+        pub const PL031_AVAILABLE: bool = platform::PL031_BASE.is_some();
+        /// Meaningless when `PL031_AVAILABLE` is false; guarded at call sites.
+        pub const PL031_START: usize = match platform::PL031_BASE {
+            Some(addr) => addr,
+            None => 0,
+        };
+        pub const END: usize = platform::MMIO_END;
     }
 
     pub mod dram {

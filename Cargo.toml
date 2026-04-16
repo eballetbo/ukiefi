@@ -3,6 +3,13 @@ name = "ukiefi"
 version = "0.5.0"
 authors = ["The UKIEFI Authors"]
 edition = "2021"
+default-run = "ukiefi-qemu"
+autobins = false
+
+[[bin]]
+name = "ukiefi-qemu"
+path = "src/main.rs"
+required-features = ["platform-qemu"]
 
 # panic = "abort" is needed here to make "cargo check" and "cargo clippy" run without errors.
 [profile.dev]
@@ -13,7 +20,7 @@ panic = "abort"
 lto = "thin"
 
 [features]
-default = ["log-serial", "log-panic"]
+default = ["log-serial", "log-panic", "platform-qemu"]
 # Have the log! macro write to serial output. Disabling this significantly
 # reduces code size, but makes debugging essentially impossible
 log-serial = []
@@ -22,6 +29,9 @@ log-serial = []
 log-panic = ["log-serial"]
 
 efi-var = []
+
+# Platform selection (exactly one must be enabled)
+platform-qemu = []
 
 [dependencies]
 bitflags = { version = "2.11.0", default-features = false }
