@@ -26,20 +26,49 @@ impl StartInfo<'_> {
         memory_layout: &'static [MemoryDescriptor],
         pci_bar_memory: Option<MemoryEntry>,
     ) -> Self {
-        let fdt =
-            // SAFETY: Pointer comes from ATF (BL33 handoff register x0) and points to a valid FDT blob in DRAM.
+        use crate::arch::aarch64::layout::map::dram;
+
+        // Relocate the FDT to the reserved slot at dram::FDT_START so it
+        // survives PE loading at KERNEL_START.  The loader / hypervisor
+        // may place the DTB anywhere in DRAM (e.g. just below the
+        // firmware image), which can overlap the PE load area.
+        let fdt_dst = dram::FDT_START as *mut u8;
+        let fdt_ptr = if ptr != fdt_dst as *const u8 {
+            // SAFETY: ptr is a valid FDT from the loader; FDT_START is
+            // a reserved 2 MiB region in DRAM that nothing else uses.
             unsafe {
-                match Fdt::from_ptr(ptr) {
+                let tmp = Fdt::from_ptr(ptr).unwrap_or_else(|e| {
+                    log::error!("FDT: from_ptr({ptr:p}) failed: {e:?}");
+                    panic!("Failed to parse device tree: {e:?}");
+                });
+                let size = tmp.total_size();
+                assert!(
+                    size <= dram::FDT_SIZE,
+                    "FDT too large ({size:#x}) for reserved slot ({:#x})",
+                    dram::FDT_SIZE
+                );
+                core::ptr::copy_nonoverlapping(ptr, fdt_dst, size);
+                log::trace!("FDT relocated from {ptr:p} to {fdt_dst:p} ({size:#x} bytes)");
+            }
+            fdt_dst as *const u8
+        } else {
+            ptr
+        };
+
+        let fdt =
+            // SAFETY: fdt_ptr now points to the reserved FDT region in DRAM.
+            unsafe {
+                match Fdt::from_ptr(fdt_ptr) {
                     Ok(fdt) => fdt,
                     Err(e) => {
-                        log::error!("FDT: from_ptr({ptr:p}) failed: {e:?}");
+                        log::error!("FDT: from_ptr({fdt_ptr:p}) failed: {e:?}");
                         panic!("Failed to create device tree object: {e:?}");
                     }
                 }
             };
 
         let fdt_entry = MemoryEntry {
-            addr: ptr as u64,
+            addr: fdt_ptr as u64,
             size: fdt.total_size() as u64,
             entry_type: EntryType::Reserved,
         };

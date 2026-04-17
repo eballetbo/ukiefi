@@ -167,7 +167,7 @@ impl<const NUM_SPECIAL_RANGES: usize> KernelVirtualLayout<{ NUM_SPECIAL_RANGES }
             return Err("Address out of range");
         }
 
-        // Enhance security for fdt, acpi and code memory range
+        // Fine-grained permissions for code and reserved regions
         let fdt_acpi = FDT_START..(FDT_START + FDT_SIZE + ACPI_SIZE);
         if code.contains(&virt_addr) {
             let attr = AttributeFields {
@@ -179,7 +179,7 @@ impl<const NUM_SPECIAL_RANGES: usize> KernelVirtualLayout<{ NUM_SPECIAL_RANGES }
         } else if fdt_acpi.contains(&virt_addr) {
             let attr = AttributeFields {
                 mem_attributes: MemAttributes::CacheableDRAM,
-                acc_perms: AccessPermissions::ReadOnly,
+                acc_perms: AccessPermissions::ReadWrite,
                 execute_never: true,
             };
             return Ok((virt_addr, attr));

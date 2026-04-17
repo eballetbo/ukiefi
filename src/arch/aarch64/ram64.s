@@ -28,12 +28,12 @@ ram64_start:
   .align 3
 
 jump_to_rust:
-  /* x0 typically points to device tree at entry */
-  ldr x0, ={FDT_START}
+  /* x0 holds the FDT pointer passed by the bootloader / hypervisor.
+   * Preserve it -- do NOT overwrite with a compile-time constant.       */
 
   /* setup stack */
   ldr x30, =stack_end
   mov sp, x30
 
-  /* x0: pointer to device tree */
+  /* x0: pointer to device tree (from loader) */
   b rust64_start
