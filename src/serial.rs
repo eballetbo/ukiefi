@@ -9,10 +9,14 @@ use core::fmt;
 
 use atomic_refcell::AtomicRefCell;
 
-use crate::{arch::aarch64::layout::map, uart_pl011::Pl011 as UartPl011};
+use crate::arch::aarch64::layout::map;
 
-pub static PORT: AtomicRefCell<UartPl011> =
-    AtomicRefCell::new(UartPl011::new(map::mmio::PL011_START));
+#[cfg(feature = "platform-s32g")]
+use crate::uart_linflex::LinFlex as Uart;
+#[cfg(not(feature = "platform-s32g"))]
+use crate::uart_pl011::Pl011 as Uart;
+
+pub static PORT: AtomicRefCell<Uart> = AtomicRefCell::new(Uart::new(map::mmio::PL011_START));
 
 
 pub struct Serial;

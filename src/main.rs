@@ -46,6 +46,9 @@ mod pe;
 mod rtc;
 mod rtc_pl031;
 mod time;
+#[cfg(feature = "platform-s32g")]
+mod uart_linflex;
+#[cfg(not(feature = "platform-s32g"))]
 mod uart_pl011;
 mod virtio;
 mod virtio_mmio;
