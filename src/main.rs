@@ -46,6 +46,7 @@ mod pe;
 mod rtc;
 mod rtc_pl031;
 mod time;
+mod timer;
 #[cfg(feature = "platform-s32g")]
 mod uart_linflex;
 #[cfg(not(feature = "platform-s32g"))]
@@ -148,14 +149,36 @@ fn boot_from_device(
     Ok(())
 }
 
+#[cfg(feature = "platform-s32g")]
+fn dbg_char(c: u8) {
+    const LINFLEX0_BASE: usize = 0x401C_8000;
+    const UARTSR: *const u32 = (LINFLEX0_BASE + 0x14) as *const u32;
+    const BDRL: *mut u8 = (LINFLEX0_BASE + 0x38) as *mut u8;
+    unsafe {
+        while core::ptr::read_volatile(UARTSR) & (1 << 1) != 0 {}
+        core::ptr::write_volatile(BDRL, c);
+    }
+}
+#[cfg(not(feature = "platform-s32g"))]
+fn dbg_char(_c: u8) {}
+
 #[no_mangle]
 pub extern "C" fn rust64_start(x0: *const u8) -> ! {
+    dbg_char(b'A');
+    timer::capture_boot_tick();
+    dbg_char(b'B');
     arch::aarch64::simd::setup_simd();
+    dbg_char(b'C');
     arch::aarch64::paging::setup();
+    dbg_char(b'D');
 
-    // Use atomic operation before MMU enabled may cause exception, see https://www.ipshop.xyz/5909.html
+    // On S32G ATF already configured LinFlexD0; re-initialising here would
+    // reprogram the baud-rate dividers and corrupt the output.
+    #[cfg(not(feature = "platform-s32g"))]
     serial::PORT.borrow_mut().init();
+    dbg_char(b'E');
     logger::init();
+    dbg_char(b'F');
     log::trace!("SIMD, MMU, serial initialized");
 
     let info = fdt::StartInfo::new(

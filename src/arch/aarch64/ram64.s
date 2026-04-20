@@ -35,5 +35,22 @@ jump_to_rust:
   ldr x30, =stack_end
   mov sp, x30
 
+  /* Enable FP/SIMD at EL1 before entering Rust -- the compiler may emit
+   * NEON instructions in function prologues (target has +neon,+fp-armv8). */
+  mrs x12, CPACR_EL1
+  orr x12, x12, #(0x3 << 20)   /* FPEN = 0b11: no trap */
+  msr CPACR_EL1, x12
+  isb
+
+  /* Zero BSS -- ATF only loads the file content, BSS is beyond that. */
+  ldr x12, =bss_start
+  ldr x13, =bss_end
+.Lzero_bss:
+  cmp x12, x13
+  b.ge .Lzero_done
+  str xzr, [x12], #8
+  b .Lzero_bss
+.Lzero_done:
+
   /* x0: pointer to device tree (from loader) */
   b rust64_start

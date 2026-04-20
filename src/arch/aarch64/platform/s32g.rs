@@ -31,8 +31,11 @@ pub const PL031_BASE: Option<usize> = None;
 #[allow(dead_code)]
 pub const DRAM_BASE: usize = MMIO_END;
 
-/// Virtual address space ceiling for page tables (2 TiB).
-pub const VA_END: usize = 0x20_000_000_000;
+/// Virtual address space ceiling for page tables (4 GiB).
+/// Covers MMIO (0x0..0x8000_0000) and DRAM (0x8000_0000..0xFFFF_FFFF).
+/// A 2 TiB space would place ~256 MiB of page tables in BSS, pushing the
+/// stack past the end of the first DRAM bank.
+pub const VA_END: usize = 0x1_0000_0000;
 
 /// USDHC base address and size.
 #[allow(dead_code)]

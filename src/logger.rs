@@ -18,7 +18,8 @@ impl log::Log for Logger {
                 log::Level::Debug => "INFO:    ",
                 log::Level::Trace => "VERBOSE: ",
             };
-            log!("{}{}", prefix, record.args());
+            let ms = crate::timer::elapsed_ms();
+            log!("[{:>5}.{:03}] {}{}", ms / 1000, ms % 1000, prefix, record.args());
         }
     }
 
