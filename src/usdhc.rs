@@ -4,8 +4,8 @@
 //! NXP USDHC (Ultra Secured Digital Host Controller) driver for eMMC.
 //!
 //! Register layout and initialization sequence derived from ATF's
-//! `drivers/nxp/s32/mmc/s32_mmc.c`. Uses PIO (polling) for data
-//! transfers — no DMA, no interrupts.
+//! `drivers/nxp/s32/mmc/s32_mmc.c`. Uses PIO for single-block reads
+//! and SDMA for multi-block reads, with polling for completion (no IRQs).
 
 use crate::block::{self, SectorRead};
 
@@ -24,6 +24,7 @@ const MC_ME_PRTN0_PUPD: usize = MC_ME_PRTN0_BASE + 0x04;
 const USDHC_COFB_BIT: u32 = 1 << 0; // S32_MC_ME_USDHC_REQ = 0
 
 // --- USDHC register offsets (from peripheral base) ---
+const DS_ADDR: usize = 0x00;
 const BLK_ATT: usize = 0x04;
 const CMDARG: usize = 0x08;
 const CMD_XFR_TYP: usize = 0x0C;
@@ -31,7 +32,7 @@ const CMD_RSP0: usize = 0x10;
 const CMD_RSP1: usize = 0x14;
 const CMD_RSP2: usize = 0x18;
 const CMD_RSP3: usize = 0x1C;
-const DATA_BUFF_ACC: usize = 0x20;
+const DATA_PORT: usize = 0x20;
 const PRES_STATE: usize = 0x24;
 const PROT_CTRL: usize = 0x28;
 const SYS_CTRL: usize = 0x2C;
@@ -110,11 +111,13 @@ const INT_DTOE: u32 = 1 << 20;
 const INT_DCE: u32 = 1 << 21;
 const INT_DEBE: u32 = 1 << 22;
 const INT_DMAE: u32 = 1 << 28;
+const INT_DINT: u32 = 1 << 3;
 const INT_CMD_ERROR: u32 = INT_CTOE | INT_CCE | INT_CEBE | INT_CIE;
 const INT_DATA_ERROR: u32 = INT_DTOE | INT_DCE | INT_DEBE | INT_DMAE;
-const INT_CLEAR_MASK: u32 = INT_CC | INT_TC | INT_CMD_ERROR | INT_DATA_ERROR;
+const INT_CLEAR_MASK: u32 = INT_CC | INT_TC | INT_DINT | INT_CMD_ERROR | INT_DATA_ERROR;
 
 // --- MIX_CTRL ---
+const MIX_DMAEN: u32 = 1 << 0;
 const MIX_BCEN: u32 = 1 << 1;
 const MIX_DDR_EN: u32 = 1 << 3;
 const MIX_DTDSEL: u32 = 1 << 4;
@@ -123,7 +126,7 @@ const MIX_MSBSEL: u32 = 1 << 5;
 // --- VEND_SPEC ---
 const VEND_SPEC_INIT: u32 = 0x2000_7809;
 
-// --- WR_WML ---
+// --- WTMK_LVL ---
 const fn wr_wml(n: u32) -> u32 {
     (n & 0xff) << 16
 }
@@ -219,6 +222,34 @@ impl UsdhcDevice {
 
     fn mmio_write(addr: usize, val: u32) {
         unsafe { core::ptr::write_volatile(addr as *mut u32, val) }
+    }
+
+    /// Clean + invalidate data cache lines covering `[start, start+size)`.
+    /// Use before DMA to push dirty data to DRAM and discard cached lines.
+    fn cache_flush(start: usize, size: usize) {
+        const CACHE_LINE: usize = 64;
+        let mut addr = start & !(CACHE_LINE - 1);
+        let end = start + size;
+        while addr < end {
+            unsafe { core::arch::asm!("dc civac, {0}", in(reg) addr) };
+            addr += CACHE_LINE;
+        }
+        unsafe { core::arch::asm!("dsb sy") };
+    }
+
+    /// Invalidate data cache lines covering `[start, start+size)`.
+    /// Use after DMA-to-memory so the CPU sees the DMA'd data instead of
+    /// stale prefetched lines.  Does NOT clean first — avoids writing
+    /// stale cached data back over the DMA'd content.
+    fn cache_invalidate(start: usize, size: usize) {
+        const CACHE_LINE: usize = 64;
+        let mut addr = start & !(CACHE_LINE - 1);
+        let end = start + size;
+        while addr < end {
+            unsafe { core::arch::asm!("dc ivac, {0}", in(reg) addr) };
+            addr += CACHE_LINE;
+        }
+        unsafe { core::arch::asm!("dsb sy") };
     }
 
     /// Trigger MC_ME hardware update (CTL_KEY write sequence).
@@ -512,17 +543,19 @@ impl UsdhcDevice {
         Ok(self.read32(CMD_RSP0))
     }
 
-    /// Issue a data-read command (CMD17/CMD18/CMD8) via PIO and wait for transfer complete.
-    fn send_data_cmd(
+    /// Issue a data-read command via PIO (programmed I/O).
+    /// Used for small transfers (CMD8, CMD17) where DMA cache-coherency
+    /// overhead isn't worth it and correctness is straightforward.
+    fn send_data_cmd_pio(
         &self,
         cmd_idx: u32,
         arg: u32,
         buf: &mut [u8],
         block_count: u32,
     ) -> Result<(), Error> {
-        let blk_size = SECTOR_SIZE as u32;
-        self.write32(BLK_ATT, blk_att_blkcnt(block_count) | blk_att_blksize(blk_size));
-        self.write32(INT_STATUS, INT_CLEAR_MASK);
+        let total_words = (block_count as usize * SECTOR_SIZE) / 4;
+
+        self.write32(INT_STATUS, 0xFFFF_FFFF);
         self.wait_bits_clear(PRES_STATE, PRES_CIHB | PRES_CDIHB | PRES_DLA, 500_000)?;
 
         let mut mix = self.read32(MIX_CTRL);
@@ -532,6 +565,8 @@ impl UsdhcDevice {
             mix |= MIX_BCEN | MIX_MSBSEL;
         }
         self.write32(MIX_CTRL, mix);
+
+        self.write32(BLK_ATT, blk_att_blkcnt(block_count) | blk_att_blksize(SECTOR_SIZE as u32));
 
         let xfr = cmd_index(cmd_idx)
             | cmd_rsptyp(RSPTYP_48)
@@ -559,28 +594,23 @@ impl UsdhcDevice {
             }
         }
 
-        // PIO read: poll BREN then read DATA_BUFF_ACC 32 bits at a time
-        let total_words = (block_count as usize * SECTOR_SIZE) / 4;
-        let mut word_idx = 0usize;
-        let start = crate::timer::elapsed_us();
-        while word_idx < total_words {
-            let st = self.read32(INT_STATUS);
-            if st & INT_DATA_ERROR != 0 {
-                self.write32(INT_STATUS, INT_DATA_ERROR);
-                self.reset_data_line();
-                return Err(Error::DataError(st & INT_DATA_ERROR));
-            }
-            if self.read32(PRES_STATE) & PRES_BREN != 0 {
-                let val = self.read32(DATA_BUFF_ACC);
-                let off = word_idx * 4;
+        // PIO: read data from DATA_PORT one word at a time
+        let fifo = (self.base + DATA_PORT) as *const u32;
+        let mut off = 0usize;
+        let mut words_left = total_words;
+        while words_left > 0 {
+            self.wait_bits_set(PRES_STATE, PRES_BREN, 1_000_000)?;
+            let burst = core::cmp::min(words_left, 128);
+            for _ in 0..burst {
+                let val = unsafe { fifo.read_volatile() };
                 buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
-                word_idx += 1;
-            } else if crate::timer::elapsed_us().wrapping_sub(start) > 5_000_000 {
-                return Err(Error::Timeout);
+                off += 4;
             }
+            words_left -= burst;
         }
 
         // Wait for transfer complete
+        let tc_timeout = 2_000_000 + (block_count as u64) * 1_000;
         let start = crate::timer::elapsed_us();
         loop {
             let st = self.read32(INT_STATUS);
@@ -593,10 +623,94 @@ impl UsdhcDevice {
                 self.write32(INT_STATUS, INT_TC);
                 break;
             }
-            if crate::timer::elapsed_us().wrapping_sub(start) > 2_000_000 {
+            if crate::timer::elapsed_us().wrapping_sub(start) > tc_timeout {
                 return Err(Error::Timeout);
             }
         }
+
+        Ok(())
+    }
+
+    /// Issue a multi-block data-read command via SDMA and wait for transfer complete.
+    /// Used for large bulk reads (CMD18) where DMA throughput matters.
+    fn send_data_cmd_dma(
+        &self,
+        cmd_idx: u32,
+        arg: u32,
+        buf: &mut [u8],
+        block_count: u32,
+    ) -> Result<(), Error> {
+        let total_bytes = block_count as usize * SECTOR_SIZE;
+        let buf_addr = buf.as_ptr() as usize;
+
+        // Flush + invalidate destination so no dirty/stale lines interfere with DMA
+        Self::cache_flush(buf_addr, total_bytes);
+
+        self.write32(INT_STATUS, 0xFFFF_FFFF);
+        self.wait_bits_clear(PRES_STATE, PRES_CIHB | PRES_CDIHB | PRES_DLA, 500_000)?;
+
+        let mut mix = self.read32(MIX_CTRL);
+        mix &= MIX_DDR_EN;
+        mix |= MIX_DTDSEL | MIX_DMAEN | MIX_BCEN | MIX_MSBSEL;
+        self.write32(MIX_CTRL, mix);
+
+        self.write32(DS_ADDR, buf_addr as u32);
+        self.write32(BLK_ATT, blk_att_blkcnt(block_count) | blk_att_blksize(SECTOR_SIZE as u32));
+
+        let xfr = cmd_index(cmd_idx)
+            | cmd_rsptyp(RSPTYP_48)
+            | CMD_DPSEL
+            | CMD_CICEN
+            | CMD_CCCEN;
+        self.write32(CMDARG, arg);
+        self.write32(CMD_XFR_TYP, xfr);
+
+        // Wait for command complete
+        let start = crate::timer::elapsed_us();
+        loop {
+            let st = self.read32(INT_STATUS);
+            if st & INT_CMD_ERROR != 0 {
+                self.write32(INT_STATUS, INT_CMD_ERROR);
+                self.reset_cmd_line();
+                return Err(Error::CommandError(st & INT_CMD_ERROR));
+            }
+            if st & INT_CC != 0 {
+                self.write32(INT_STATUS, INT_CC);
+                break;
+            }
+            if crate::timer::elapsed_us().wrapping_sub(start) > 1_000_000 {
+                return Err(Error::Timeout);
+            }
+        }
+
+        // Wait for transfer complete. SDMA may fire DINT on system-address
+        // boundary crossings; re-program DS_ADDR to continue.
+        let tc_timeout = 2_000_000 + (block_count as u64) * 1_000;
+        let start = crate::timer::elapsed_us();
+        loop {
+            let st = self.read32(INT_STATUS);
+            if st & INT_DATA_ERROR != 0 {
+                self.write32(INT_STATUS, INT_DATA_ERROR);
+                self.reset_data_line();
+                return Err(Error::DataError(st & INT_DATA_ERROR));
+            }
+            if st & INT_DINT != 0 {
+                // SDMA boundary: re-write DS_ADDR so transfer resumes
+                let next_addr = self.read32(DS_ADDR);
+                self.write32(DS_ADDR, next_addr);
+                self.write32(INT_STATUS, INT_DINT);
+            }
+            if st & INT_TC != 0 {
+                self.write32(INT_STATUS, INT_TC | INT_DINT);
+                break;
+            }
+            if crate::timer::elapsed_us().wrapping_sub(start) > tc_timeout {
+                return Err(Error::Timeout);
+            }
+        }
+
+        // Invalidate so CPU sees DMA'd data instead of stale cached lines
+        Self::cache_invalidate(buf_addr, total_bytes);
 
         Ok(())
     }
@@ -741,7 +855,7 @@ impl UsdhcDevice {
         self.set_clock(MMC_FULL_SPEED_FREQ);
 
         let mut ext_csd = [0u8; SECTOR_SIZE];
-        self.send_data_cmd(CMD8_SEND_EXT_CSD, 0, &mut ext_csd, 1)?;
+        self.send_data_cmd_pio(CMD8_SEND_EXT_CSD, 0, &mut ext_csd, 1)?;
         self.wait_tran_state()?;
 
         self.sector_count = u32::from_le_bytes([
@@ -788,22 +902,34 @@ impl UsdhcDevice {
     }
 
     fn read_sectors(&self, sector: u64, buf: &mut [u8]) -> Result<(), block::Error> {
-        let count = buf.len() / SECTOR_SIZE;
-        if count == 0 || buf.len() % SECTOR_SIZE != 0 {
+        let total = buf.len() / SECTOR_SIZE;
+        if total == 0 || buf.len() % SECTOR_SIZE != 0 {
             return Err(block::Error::InvalidDataBufSize);
         }
 
-        let addr = if self.sector_addressing { sector } else { sector * SECTOR_SIZE as u64 };
+        const MAX_BLKCNT: usize = 0xFFFF;
+        let mut offset = 0usize;
+        let mut sec = sector;
+        let mut remaining = total;
 
-        if count == 1 {
-            self.send_data_cmd(CMD17_READ_SINGLE, addr as u32, buf, 1)
-                .map_err(|_| block::Error::BlockIO)?;
-        } else {
-            self.send_data_cmd(CMD18_READ_MULTIPLE, addr as u32, buf, count as u32)
-                .map_err(|_| block::Error::BlockIO)?;
-            // CMD12: STOP_TRANSMISSION
-            self.send_cmd(CMD12_STOP_TRANSMISSION, 0, RSPTYP_48_BUSY)
-                .map_err(|_| block::Error::BlockIO)?;
+        while remaining > 0 {
+            let count = core::cmp::min(remaining, MAX_BLKCNT);
+            let addr = if self.sector_addressing { sec } else { sec * SECTOR_SIZE as u64 };
+            let chunk = &mut buf[offset..offset + count * SECTOR_SIZE];
+
+            if count == 1 {
+                self.send_data_cmd_pio(CMD17_READ_SINGLE, addr as u32, chunk, 1)
+                    .map_err(|_| block::Error::BlockIO)?;
+            } else {
+                self.send_data_cmd_dma(CMD18_READ_MULTIPLE, addr as u32, chunk, count as u32)
+                    .map_err(|_| block::Error::BlockIO)?;
+                self.send_cmd(CMD12_STOP_TRANSMISSION, 0, RSPTYP_48_BUSY)
+                    .map_err(|_| block::Error::BlockIO)?;
+            }
+
+            offset += count * SECTOR_SIZE;
+            sec += count as u64;
+            remaining -= count;
         }
         Ok(())
     }
