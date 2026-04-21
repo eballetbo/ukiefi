@@ -599,6 +599,10 @@ impl<'a> SectorRead for Filesystem<'a> {
             SectorRead::read_contiguous(self.device, self.start + start_sector, data)
         }
     }
+
+    fn capacity_sectors(&self) -> u64 {
+        self.last - self.start + 1
+    }
 }
 
 // Do a case-insensitive match on the name with the 8.3 format that you get from

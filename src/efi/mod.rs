@@ -216,7 +216,7 @@ pub fn efi_exec(
     loaded_size: u64,
     info: &dyn bootinfo::Info,
     fs: &crate::fat::Filesystem,
-    block: &crate::block::VirtioBlockDevice,
+    block: &dyn crate::block::SectorRead,
 ) {
     let vendor_data = 0u32;
 
@@ -281,8 +281,19 @@ pub fn efi_exec(
     populate_allocator(info, loaded_address, loaded_size);
     log::trace!("EFI memory map populated");
 
+    // SAFETY: The block device outlives the EFI execution; we extend the
+    // lifetime through a raw-pointer round-trip so it can be stored in the
+    // static `BLOCK_WRAPPERS`.
     #[allow(static_mut_refs)]
-    let efi_part_id = unsafe { block::populate_block_wrappers(BLOCK_WRAPPERS.get_mut(), block) };
+    let efi_part_id = unsafe {
+        let ptr = block as *const dyn crate::block::SectorRead;
+        let block_ref: &dyn crate::block::SectorRead =
+            core::mem::transmute::<
+                *const dyn crate::block::SectorRead,
+                &dyn crate::block::SectorRead,
+            >(ptr);
+        block::populate_block_wrappers(BLOCK_WRAPPERS.get_mut(), block_ref)
+    };
 
     let wrapped_fs = file::FileSystemWrapper::new(fs, efi_part_id);
 

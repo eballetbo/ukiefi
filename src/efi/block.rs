@@ -14,7 +14,7 @@ use r_efi::{
 };
 
 use crate::{
-    block::{SectorBuf, SectorRead, VirtioBlockDevice},
+    block::{SectorBuf, SectorRead},
     part::{get_partitions, PartitionEntry},
 };
 
@@ -30,7 +30,7 @@ pub struct ControllerDevicePathProtocol {
 #[repr(C)]
 pub struct BlockWrapper<'a> {
     hw: super::HandleWrapper,
-    block: &'a VirtioBlockDevice<'a>,
+    block: &'a dyn SectorRead,
     media: Media,
     pub proto: BlockIoProtocol,
     pub partition_info: Option<PartitionInfoProtocol>,
@@ -89,55 +89,29 @@ pub extern "efiapi" fn read_blocks(
 }
 
 pub extern "efiapi" fn write_blocks(
-    proto: *mut BlockIoProtocol,
+    _proto: *mut BlockIoProtocol,
     _: u32,
-    start: u64,
-    size: usize,
-    buffer: *mut c_void,
+    _start: u64,
+    _size: usize,
+    _buffer: *mut c_void,
 ) -> Status {
-    let wrapper = container_of!(proto, BlockWrapper, proto);
-    let wrapper = unsafe { &*wrapper };
-
-    let block_size = wrapper.media.block_size as usize;
-    let blocks = size / block_size;
-    let mut region = crate::mem::MemoryRegion::new(buffer as u64, size as u64);
-
-    for i in 0..blocks {
-        use crate::block::SectorWrite;
-        let data = region.as_mut_slice((i * block_size) as u64, block_size as u64);
-        let block = wrapper.block;
-        match block.write(wrapper.start_lba + start + i as u64, data) {
-            Ok(()) => continue,
-            Err(_) => {
-                return Status::DEVICE_ERROR;
-            }
-        };
-    }
-
-    Status::SUCCESS
+    Status::UNSUPPORTED
 }
 
-pub extern "efiapi" fn flush_blocks(proto: *mut BlockIoProtocol) -> Status {
-    let wrapper = container_of!(proto, BlockWrapper, proto);
-    let wrapper = unsafe { &*wrapper };
-    use crate::block::SectorWrite;
-    let block = wrapper.block;
-    match block.flush() {
-        Ok(()) => Status::SUCCESS,
-        Err(_) => Status::DEVICE_ERROR,
-    }
+pub extern "efiapi" fn flush_blocks(_proto: *mut BlockIoProtocol) -> Status {
+    Status::UNSUPPORTED
 }
 
 impl<'a> BlockWrapper<'a> {
     pub fn new(
-        block: &'a VirtioBlockDevice<'a>,
+        block: &'a dyn SectorRead,
         partition_number: u32,
         start_lba: u64,
         last_lba: u64,
         part_entry: Option<crate::part::PartitionEntry>,
     ) -> *mut BlockWrapper<'a> {
         let last_block = if partition_number == 0 {
-            (*block).get_capacity() - 1
+            block.capacity_sectors().saturating_sub(1)
         } else {
             last_lba - start_lba
         };
@@ -271,22 +245,16 @@ impl<'a> BlockWrapper<'a> {
     }
 }
 
-pub fn populate_block_wrappers(
-    wrappers: &mut BlockWrappers,
-    block: *const VirtioBlockDevice,
+pub fn populate_block_wrappers<'a>(
+    wrappers: &mut BlockWrappers<'a>,
+    block: &'a dyn SectorRead,
 ) -> Option<u32> {
     let mut parts = [PartitionEntry::default(); 16];
 
-    wrappers.wrappers[0] = BlockWrapper::new(
-        unsafe { &*block.cast::<crate::block::VirtioBlockDevice<'_>>() },
-        0,
-        0,
-        0,
-        None,
-    );
+    wrappers.wrappers[0] = BlockWrapper::new(block, 0, 0, 0, None);
 
     let mut efi_part_id = None;
-    let part_count = match get_partitions(unsafe { &*block }, &mut parts) {
+    let part_count = match get_partitions(block, &mut parts) {
         Ok(count) => count,
         Err(e) => {
             log::error!("Failed to read partition table: {e:?}");
@@ -298,7 +266,7 @@ pub fn populate_block_wrappers(
         let p = parts[i as usize];
         log::trace!("Partition {}: type GUID {:02X?}", i + 1, p.type_guid);
         wrappers.wrappers[i as usize + 1] = BlockWrapper::new(
-            unsafe { &*block.cast::<crate::block::VirtioBlockDevice<'_>>() },
+            block,
             i + 1,
             p.first_lba,
             p.last_lba,

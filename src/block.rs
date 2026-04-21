@@ -122,6 +122,9 @@ pub trait SectorRead {
     /// Read multiple contiguous sectors into `data`. `data.len()` must be a
     /// multiple of [`SectorBuf::len`].
     fn read_contiguous(&self, start_sector: u64, data: &mut [u8]) -> Result<(), Error>;
+
+    /// Total number of 512-byte sectors on the device.
+    fn capacity_sectors(&self) -> u64;
 }
 
 pub trait SectorWrite {
@@ -418,6 +421,10 @@ impl<'a> SectorRead for VirtioBlockDevice<'a> {
 
     fn read_contiguous(&self, start_sector: u64, data: &mut [u8]) -> Result<(), Error> {
         VirtioBlockDevice::read_contiguous(self, start_sector, data)
+    }
+
+    fn capacity_sectors(&self) -> u64 {
+        self.get_capacity()
     }
 }
 
