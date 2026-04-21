@@ -35,9 +35,13 @@ SECTIONS
   .got        : { *(.got .got.*)       }
 
   /* The BSS section isn't mapped from file data. It is just zeroed in RAM. */
+  . = ALIGN(8);
+  bss_start = .;
   .bss : {
     *(.bss .bss.*)
   }
+  . = ALIGN(8);
+  bss_end = .;
   . = ALIGN(4K);
   data_end = .;
 
