@@ -18,7 +18,7 @@ use crate::{
     part::{get_partitions, PartitionEntry},
 };
 
-const MAX_VIRTIO_READ_CHUNK: usize = 65536;
+const MAX_READ_CHUNK: usize = 32 * 1024 * 1024;
 
 #[allow(dead_code)]
 #[repr(C, packed)]
@@ -69,7 +69,7 @@ pub extern "efiapi" fn read_blocks(
     let mut region = crate::mem::MemoryRegion::new(buffer as u64, size as u64);
 
     while bytes_read < size {
-        let current_chunk = core::cmp::min(MAX_VIRTIO_READ_CHUNK, size - bytes_read);
+        let current_chunk = core::cmp::min(MAX_READ_CHUNK, size - bytes_read);
         let blocks_to_read = current_chunk / block_size;
         let chunk_bytes = blocks_to_read * block_size;
 
