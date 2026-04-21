@@ -542,15 +542,19 @@ pub fn boot_native_aarch64(
     fdt_address: *const u8,
 ) -> ! {
     use core::arch::asm;
-    use core::ptr::copy_nonoverlapping;
+    use core::ptr::copy;
 
-    // SAFETY: Target addresses are within DRAM and do not overlap; cache maintenance ensures coherency before MMU-off transition.
+    // SAFETY: Target addresses are within DRAM; cache maintenance ensures
+    // coherency before MMU-off transition.  `ptr::copy` is used instead of
+    // `copy_nonoverlapping` because the UKI source buffer (allocated by
+    // load_image) may overlap with the fixed destination addresses when the
+    // UKI is large (e.g. >50 MiB).
     unsafe {
         let kernel_load_addr = KERNEL_LOAD_ADDR as *mut u8;
-        copy_nonoverlapping(linux_section.as_ptr(), kernel_load_addr, linux_section.len());
+        copy(linux_section.as_ptr(), kernel_load_addr, linux_section.len());
 
         let initrd_load_addr = INITRD_LOAD_ADDR as *mut u8;
-        copy_nonoverlapping(initrd_section.as_ptr(), initrd_load_addr, initrd_section.len());
+        copy(initrd_section.as_ptr(), initrd_load_addr, initrd_section.len());
 
         let initrd_start = initrd_load_addr as u64;
         let initrd_end = initrd_start + initrd_section.len() as u64;
