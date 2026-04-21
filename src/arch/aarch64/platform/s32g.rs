@@ -44,7 +44,8 @@ pub const USDHC_BASE: u64 = 0x402F_0000;
 pub const USDHC_SIZE: u64 = 0x1_0000;
 
 /// USDHC peripheral clock frequency (Hz).
-/// ATF configures the SDHC module clock to 400 MHz (`S32CC_SDHC_CLK_FREQ`).
+/// Configured by ukiefi via PERIPH_DFS3 → MUX14 (÷2) when booting from QSPI.
+/// Matches `S32CC_SDHC_CLK_FREQ` used by ATF/U-Boot.
 pub const USDHC_CLK_HZ: u64 = 400_000_000;
 
 /// LinFlexD baud clock frequency (Hz), as configured by ATF.

@@ -167,10 +167,13 @@ const fn extcsd_value(val: u32) -> u32 {
 }
 const EXTCSD_BUS_WIDTH: u32 = 183;
 const EXTCSD_BUS_WIDTH_8: u32 = 2;
+const EXTCSD_HS_TIMING: u32 = 185;
+const EXTCSD_HS_TIMING_HS: u32 = 1;
 
 // --- Clock frequencies ---
 const IDENTIFICATION_FREQ: u32 = 400_000;
 const MMC_FULL_SPEED_FREQ: u32 = 26_000_000;
+const MMC_HS_FREQ: u32 = 52_000_000;
 
 const MMC_RCA: u32 = 6;
 
@@ -287,21 +290,23 @@ impl UsdhcDevice {
         }
     }
 
-    /// Ensure MC_CGM0 MUX14 (SDHC clock source) is actively switched on.
+    /// Configure the USDHC module clock via MC_CGM0 MUX14.
     ///
-    /// When ATF boots from QSPI, `enable_sdhc_clock()` is never called.
-    /// MUX14 resets with SELSTAT=0 (FIRC) but SWTRG=0, meaning the mux
-    /// output is gated.  We perform an explicit clock-switch to FIRC so
-    /// that the mux output starts driving the USDHC module clock.
+    /// Tries to use PERIPH_DFS3 (PLL-derived, 800 MHz -> 400 MHz module
+    /// clock) for full eMMC performance.  Falls back to FIRC (48 MHz) if
+    /// the PERIPH_PLL isn't locked (shouldn't happen — ATF configures it
+    /// for the UART clock even on QSPI boot).
     fn setup_module_clock(&mut self) {
+        // --- MC_CGM0 MUX14 registers ---
         const MC_CGM0_BASE: usize = 0x4003_0000;
         const MUX14_CSC: usize = MC_CGM0_BASE + 0x300 + 14 * 0x40;
         const MUX14_CSS: usize = MUX14_CSC + 0x4;
+        const MUX14_DC0: usize = MC_CGM0_BASE + 0x308 + 14 * 0x40;
+        const MUX14_DIV_UPD_STAT: usize = MC_CGM0_BASE + 0x33C + 14 * 0x40;
 
         const SELCTL_MASK: u32 = 0x3F00_0000;
         const SELCTL_SHIFT: u32 = 24;
         const CLK_SW: u32 = 1 << 2;
-
         const SELSTAT_MASK: u32 = 0x3F00_0000;
         const SELSTAT_SHIFT: u32 = 24;
         const SWIP: u32 = 1 << 16;
@@ -309,25 +314,61 @@ impl UsdhcDevice {
         const SWTRG_SHIFT: u32 = 17;
         const SWTRG_SUCCESS: u32 = 1;
 
-        const SEL_FIRC: u32 = 0;
-        const SEL_PERIPH_DFS3: u32 = 1;
-        const FIRC_FREQ: u64 = 48_000_000;
+        const DC_DE: u32 = 1 << 31;
+        const DC_DIV_SHIFT: u32 = 16;
 
+        const SEL_FIRC: u32 = 0;
+        const SEL_PERIPH_DFS3: u32 = 28;
+        const FIRC_FREQ: u64 = 48_000_000;
+        const DFS3_MODULE_FREQ: u64 = 400_000_000;
+
+        // --- PERIPH_PLL registers ---
+        const PERIPH_PLL_BASE: usize = 0x4003_C000;
+        const PERIPH_PLL_SR: usize = PERIPH_PLL_BASE + 0x04;
+        const PLL_LOCK: u32 = 1 << 2;
+
+        // --- PERIPH_DFS registers (port 2 = DFS3) ---
+        const PERIPH_DFS_BASE: usize = 0x4005_8000;
+        const DFS_PORTSR: usize = PERIPH_DFS_BASE + 0x0C;
+        const DFS_PORTOLSR: usize = PERIPH_DFS_BASE + 0x10;
+        const DFS_PORTRESET: usize = PERIPH_DFS_BASE + 0x14;
+        const DFS_CTL: usize = PERIPH_DFS_BASE + 0x18;
+        const DFS_DVPORT2: usize = PERIPH_DFS_BASE + 0x1C + 2 * 4;
+        const DFS3_PORT_BIT: u32 = 1 << 2;
+        const DFS_CTL_RESET: u32 = 1 << 1;
+        // 800 MHz from 2 GHz VCO: factor=1.25, MFI=1, MFN=9
+        const DFS3_MFI: u32 = 1;
+        const DFS3_MFN: u32 = 9;
+
+        // If MUX14 is already on DFS3 and active, nothing to do
         let css = Self::mmio_read(MUX14_CSS);
         let selstat = (css & SELSTAT_MASK) >> SELSTAT_SHIFT;
         let swtrg = (css & SWTRG_MASK) >> SWTRG_SHIFT;
-
         if selstat == SEL_PERIPH_DFS3 && swtrg == SWTRG_SUCCESS {
-            log::trace!("USDHC MUX14: PERIPH_DFS3 active (clk_hz={})", self.clk_hz);
+            log::trace!("USDHC MUX14: PERIPH_DFS3 already active (clk_hz={})", self.clk_hz);
             return;
         }
 
-        // MUX not properly switched — force-switch to FIRC
-        log::warn!(
-            "USDHC MUX14: SELSTAT={} SWTRG={}, switching to FIRC ({})",
-            selstat, swtrg, FIRC_FREQ,
-        );
-        self.clk_hz = FIRC_FREQ;
+        // Determine which clock source to use
+        let (mux_sel, mux_freq, div_val) =
+            if Self::mmio_read(PERIPH_PLL_SR) & PLL_LOCK != 0 {
+                // PLL locked — configure DFS3 and use it
+                if self.enable_periph_dfs3(
+                    DFS_PORTSR, DFS_PORTOLSR, DFS_PORTRESET, DFS_CTL,
+                    DFS_DVPORT2, DFS3_PORT_BIT, DFS_CTL_RESET,
+                    DFS3_MFI, DFS3_MFN,
+                ) {
+                    (SEL_PERIPH_DFS3, DFS3_MODULE_FREQ, 1u32) // ÷2: 800/2 = 400 MHz
+                } else {
+                    log::warn!("DFS3 config failed, falling back to FIRC");
+                    (SEL_FIRC, FIRC_FREQ, 0u32) // ÷1
+                }
+            } else {
+                log::warn!("PERIPH_PLL not locked, using FIRC ({})", FIRC_FREQ);
+                (SEL_FIRC, FIRC_FREQ, 0u32) // ÷1
+            };
+
+        self.clk_hz = mux_freq;
 
         // Wait for any ongoing switch
         let start = crate::timer::elapsed_us();
@@ -337,13 +378,12 @@ impl UsdhcDevice {
             }
         }
 
-        // Clear SELCTL, set source = FIRC (0), request clock switch
+        // Request clock switch to the chosen source
         let mut csc = Self::mmio_read(MUX14_CSC);
         csc &= !SELCTL_MASK;
-        csc |= (SEL_FIRC << SELCTL_SHIFT) | CLK_SW;
+        csc |= (mux_sel << SELCTL_SHIFT) | CLK_SW;
         Self::mmio_write(MUX14_CSC, csc);
 
-        // Wait for CLK_SW to auto-clear
         let start = crate::timer::elapsed_us();
         while Self::mmio_read(MUX14_CSC) & CLK_SW != 0 {
             if crate::timer::elapsed_us().wrapping_sub(start) > 100_000 {
@@ -352,7 +392,6 @@ impl UsdhcDevice {
             }
         }
 
-        // Wait for SWIP to clear
         let start = crate::timer::elapsed_us();
         while Self::mmio_read(MUX14_CSS) & SWIP != 0 {
             if crate::timer::elapsed_us().wrapping_sub(start) > 100_000 {
@@ -368,13 +407,8 @@ impl UsdhcDevice {
             return;
         }
 
-        // Enable CGM MUX14 divider 0 (pass-through, divide-by-1).
-        // Without DE=1 the mux output is gated and no clock reaches the USDHC.
-        const MUX14_DC0: usize = MC_CGM0_BASE + 0x308 + 14 * 0x40;
-        const MUX14_DIV_UPD_STAT: usize = MC_CGM0_BASE + 0x33C + 14 * 0x40;
-        const DC_DE: u32 = 1 << 31;
-
-        Self::mmio_write(MUX14_DC0, DC_DE); // DE=1, DIV=0 (÷1)
+        // Configure MUX14 divider (DE=1, DIV=div_val -> divide by div_val+1)
+        Self::mmio_write(MUX14_DC0, DC_DE | (div_val << DC_DIV_SHIFT));
         let start = crate::timer::elapsed_us();
         while Self::mmio_read(MUX14_DIV_UPD_STAT) & 1 != 0 {
             if crate::timer::elapsed_us().wrapping_sub(start) > 100_000 {
@@ -383,7 +417,82 @@ impl UsdhcDevice {
             }
         }
 
-        log::trace!("USDHC MUX14: switched to FIRC, divider enabled");
+        let source_name = if mux_sel == SEL_PERIPH_DFS3 { "PERIPH_DFS3" } else { "FIRC" };
+        log::trace!("USDHC MUX14: switched to {} (module_clk={} Hz)", source_name, mux_freq);
+    }
+
+    /// Configure PERIPH_DFS port 2 (DFS3) for 800 MHz output.
+    /// Returns true on success.
+    fn enable_periph_dfs3(
+        &self,
+        portsr: usize,
+        portolsr: usize,
+        portreset: usize,
+        ctl: usize,
+        dvport: usize,
+        port_bit: u32,
+        ctl_reset: u32,
+        mfi: u32,
+        mfn: u32,
+    ) -> bool {
+        // Check if port is already running with the right config
+        let sr = Self::mmio_read(portsr);
+        let olsr = Self::mmio_read(portolsr);
+        let cur_dv = Self::mmio_read(dvport);
+        let want_dv = (mfi << 8) | mfn;
+        if sr & port_bit != 0 && olsr & port_bit == 0 && cur_dv == want_dv {
+            return true; // already configured
+        }
+
+        let first_port = sr == 0; // no ports active → need full DFS init
+
+        // Reset this port (or all ports if DFS is being initialized)
+        let mask = if first_port { 0x3F } else { port_bit };
+        Self::mmio_write(portolsr, mask);
+        Self::mmio_write(portreset, mask);
+
+        // Wait for port to go inactive
+        let start = crate::timer::elapsed_us();
+        while Self::mmio_read(portsr) & mask != 0 {
+            if crate::timer::elapsed_us().wrapping_sub(start) > 100_000 {
+                log::error!("DFS3: port did not stop");
+                return false;
+            }
+        }
+
+        // If first init, reset the entire DFS block
+        if first_port {
+            Self::mmio_write(ctl, ctl_reset);
+        }
+
+        // Program the divider: output = VCO / (2 * (MFI + MFN/36))
+        Self::mmio_write(dvport, (mfi << 8) | mfn);
+
+        // Release the DFS block from reset if we reset it
+        if first_port {
+            Self::mmio_write(ctl, !ctl_reset);
+        }
+
+        // Release the port from reset
+        let pr = Self::mmio_read(portreset) & !port_bit;
+        Self::mmio_write(portreset, pr);
+
+        // Wait for port to become active
+        let start = crate::timer::elapsed_us();
+        while Self::mmio_read(portsr) & port_bit == 0 {
+            if crate::timer::elapsed_us().wrapping_sub(start) > 100_000 {
+                log::error!("DFS3: port did not lock");
+                return false;
+            }
+        }
+
+        // Check for loss-of-lock
+        if Self::mmio_read(portolsr) & port_bit != 0 {
+            log::error!("DFS3: loss of lock detected");
+            return false;
+        }
+
+        true
     }
 
     fn wait_bits_clear(&self, reg: usize, bits: u32, timeout_us: u64) -> Result<(), Error> {
@@ -853,6 +962,14 @@ impl UsdhcDevice {
 
         self.set_bus_width_8();
         self.set_clock(MMC_FULL_SPEED_FREQ);
+
+        let hs_arg = EXTCSD_WRITE_BYTES
+            | extcsd_cmd(EXTCSD_HS_TIMING)
+            | extcsd_value(EXTCSD_HS_TIMING_HS)
+            | EXTCSD_CMD_SET_NORMAL;
+        self.send_cmd(CMD6_SWITCH, hs_arg, RSPTYP_48_BUSY)?;
+        self.wait_tran_state()?;
+        self.set_clock(MMC_HS_FREQ);
 
         let mut ext_csd = [0u8; SECTOR_SIZE];
         self.send_data_cmd_pio(CMD8_SEND_EXT_CSD, 0, &mut ext_csd, 1)?;
