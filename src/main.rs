@@ -49,6 +49,8 @@ mod time;
 mod timer;
 #[cfg(feature = "platform-s32g")]
 mod uart_linflex;
+#[cfg(feature = "platform-s32g")]
+mod usdhc;
 #[cfg(not(feature = "platform-s32g"))]
 mod uart_pl011;
 mod virtio;
@@ -90,19 +92,10 @@ enum Error {
     ImageTooLarge,
 }
 
-fn boot_from_device(
-    device: &mut block::VirtioBlockDevice,
+fn boot_from_block(
+    device: &dyn block::SectorRead,
     info: &dyn bootinfo::Info,
 ) -> Result<(), Error> {
-    if let Err(err) = device.init() {
-        log::trace!("Error configuring block device: {err:?}");
-        return Err(Error::Virtio(err));
-    }
-    log::trace!(
-        "Virtio block device configured, capacity: {} sectors",
-        device.get_capacity()
-    );
-
     let (start, end) = match part::find_efi_partition(device) {
         Ok(p) => p,
         Err(err) => {
@@ -149,36 +142,32 @@ fn boot_from_device(
     Ok(())
 }
 
-#[cfg(feature = "platform-s32g")]
-fn dbg_char(c: u8) {
-    const LINFLEX0_BASE: usize = 0x401C_8000;
-    const UARTSR: *const u32 = (LINFLEX0_BASE + 0x14) as *const u32;
-    const BDRL: *mut u8 = (LINFLEX0_BASE + 0x38) as *mut u8;
-    unsafe {
-        while core::ptr::read_volatile(UARTSR) & (1 << 1) != 0 {}
-        core::ptr::write_volatile(BDRL, c);
+fn boot_from_device(
+    device: &mut block::VirtioBlockDevice,
+    info: &dyn bootinfo::Info,
+) -> Result<(), Error> {
+    if let Err(err) = device.init() {
+        log::trace!("Error configuring block device: {err:?}");
+        return Err(Error::Virtio(err));
     }
+    log::trace!(
+        "Virtio block device configured, capacity: {} sectors",
+        device.get_capacity()
+    );
+    boot_from_block(device, info)
 }
-#[cfg(not(feature = "platform-s32g"))]
-fn dbg_char(_c: u8) {}
 
 #[no_mangle]
 pub extern "C" fn rust64_start(x0: *const u8) -> ! {
-    dbg_char(b'A');
     timer::capture_boot_tick();
-    dbg_char(b'B');
     arch::aarch64::simd::setup_simd();
-    dbg_char(b'C');
     arch::aarch64::paging::setup();
-    dbg_char(b'D');
 
     // On S32G ATF already configured LinFlexD0; re-initialising here would
     // reprogram the baud-rate dividers and corrupt the output.
     #[cfg(not(feature = "platform-s32g"))]
     serial::PORT.borrow_mut().init();
-    dbg_char(b'E');
     logger::init();
-    dbg_char(b'F');
     log::trace!("SIMD, MMU, serial initialized");
 
     let info = fdt::StartInfo::new(
@@ -204,12 +193,33 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
 fn main(info: &dyn bootinfo::Info) -> ! {
     log::info!("Booting ukiefi v{} ({})", env!("CARGO_PKG_VERSION"), info.name());
 
+    #[cfg(feature = "platform-s32g")]
+    boot_via_emmc(info);
+
     #[cfg(feature = "platform-qemu")]
     boot_via_pci(info);
 
     boot_via_mmio(info);
 
-    panic!("Unable to boot from any virtio-blk device")
+    panic!("Unable to boot from any block device")
+}
+
+#[cfg(feature = "platform-s32g")]
+fn boot_via_emmc(info: &dyn bootinfo::Info) {
+    let mut emmc = usdhc::UsdhcDevice::new(
+        platform::USDHC_BASE as usize,
+        platform::USDHC_CLK_HZ,
+    );
+    if let Err(e) = emmc.init() {
+        log::error!("eMMC init failed: {e:?}");
+        return;
+    }
+    log::info!("eMMC: {} sectors ({} MiB)", emmc.capacity_sectors(),
+        emmc.capacity_sectors() / 2048);
+
+    if let Err(e) = boot_from_block(&emmc, info) {
+        log::error!("eMMC boot failed: {e:?}");
+    }
 }
 
 #[cfg(feature = "platform-qemu")]
