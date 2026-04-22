@@ -548,13 +548,18 @@ pub fn boot_native_aarch64(
     // coherency before MMU-off transition.  `ptr::copy` is used instead of
     // `copy_nonoverlapping` because the UKI source buffer (allocated by
     // load_image) may overlap with the fixed destination addresses when the
-    // UKI is large (e.g. >50 MiB).
+    // UKI is large (e.g. >50 MiB).  Initrd must be copied first — the
+    // kernel destination range clobbers the region of the UKI buffer where
+    // the initrd source data lives.
     unsafe {
-        let kernel_load_addr = KERNEL_LOAD_ADDR as *mut u8;
-        copy(linux_section.as_ptr(), kernel_load_addr, linux_section.len());
-
+        // Copy initrd BEFORE the kernel: the UKI source buffer may overlap
+        // with KERNEL_LOAD_ADDR, so the 53 MiB kernel copy would clobber the
+        // initrd source data (which sits after .linux in the PE image).
         let initrd_load_addr = INITRD_LOAD_ADDR as *mut u8;
         copy(initrd_section.as_ptr(), initrd_load_addr, initrd_section.len());
+
+        let kernel_load_addr = KERNEL_LOAD_ADDR as *mut u8;
+        copy(linux_section.as_ptr(), kernel_load_addr, linux_section.len());
 
         let initrd_start = initrd_load_addr as u64;
         let initrd_end = initrd_start + initrd_section.len() as u64;
