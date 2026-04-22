@@ -506,6 +506,44 @@ unsafe fn try_parse_uki_from_loaded<'a>(image_base: u64, image_size: u64) -> Opt
     })
 }
 
+/// Load the board DTB from the QSPI NOR "DTB" partition (memory-mapped) into DRAM.
+///
+/// QSPI flash is mapped as Device memory, which has strict access rules (no
+/// unaligned or wide NEON loads).  We copy byte-by-byte with volatile reads
+/// into `FDT_START` (overwriting the ATF DTB, which is no longer needed at
+/// this point).  Returns the DRAM pointer on success.
+#[cfg(feature = "platform-s32g")]
+fn load_qspi_dtb() -> Option<*const u8> {
+    use crate::arch::aarch64::platform;
+
+    const FDT_MAGIC: u32 = 0xd00d_feed;
+
+    let src = platform::QSPI_DTB_ADDR as *const u8;
+    let magic = unsafe { core::ptr::read_volatile(src as *const u32) };
+    if u32::from_be(magic) != FDT_MAGIC {
+        log::warn!("QSPI DTB: bad magic at {:#x} ({:#010x})", platform::QSPI_DTB_ADDR, magic);
+        return None;
+    }
+
+    let total_size = unsafe { core::ptr::read_volatile(src.add(4) as *const u32) };
+    let total_size = u32::from_be(total_size) as usize;
+    if total_size < 48 || total_size > platform::QSPI_DTB_MAX_SIZE {
+        log::warn!("QSPI DTB: invalid size {} (max {})", total_size, platform::QSPI_DTB_MAX_SIZE);
+        return None;
+    }
+
+    let dst = dram::FDT_START as *mut u8;
+    unsafe {
+        for i in 0..total_size {
+            let b = core::ptr::read_volatile(src.add(i));
+            core::ptr::write(dst.add(i), b);
+        }
+    }
+
+    log::info!("Using board DTB from QSPI ({} bytes at {:#x})", total_size, platform::QSPI_DTB_ADDR);
+    Some(dst as *const u8)
+}
+
 /// Build the final command line from UKI sections and boot via the native aarch64 protocol.
 fn boot_uki(sections: UkiSections<'_>) -> ! {
     log::info!("Intercepted UKI, booting Linux natively");
@@ -531,7 +569,11 @@ fn boot_uki(sections: UkiSections<'_>) -> ! {
         len += 1;
     }
 
+    #[cfg(feature = "platform-s32g")]
+    let fdt_address = load_qspi_dtb().unwrap_or(dram::FDT_START as *const u8);
+    #[cfg(not(feature = "platform-s32g"))]
     let fdt_address = dram::FDT_START as *const u8;
+
     boot_native_aarch64(sections.linux, sections.initrd, &final_cmdline[..len], fdt_address);
 }
 

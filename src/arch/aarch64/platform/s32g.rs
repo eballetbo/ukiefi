@@ -52,6 +52,11 @@ pub const USDHC_CLK_HZ: u64 = 400_000_000;
 #[allow(dead_code)]
 pub const UART_CLOCK_HZ: u64 = 125_000_000;
 
+/// QSPI NOR flash is memory-mapped at CPU address 0x0 (512 MiB window).
+/// The board DTB for Linux lives in the "DTB" partition at this offset.
+pub const QSPI_DTB_ADDR: usize = 0x0138_0000;
+pub const QSPI_DTB_MAX_SIZE: usize = 0x3_0000; // 192 KiB
+
 /// No virtio on bare-metal S32G.
 pub const VIRTIO_MMIO_BASE: u64 = 0;
 pub const VIRTIO_MMIO_SIZE: u64 = 0;
