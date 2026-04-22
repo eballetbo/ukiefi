@@ -167,6 +167,7 @@ const fn extcsd_value(val: u32) -> u32 {
 }
 const EXTCSD_BUS_WIDTH: u32 = 183;
 const EXTCSD_BUS_WIDTH_8: u32 = 2;
+const EXTCSD_BUS_WIDTH_DDR_8: u32 = 6;
 const EXTCSD_HS_TIMING: u32 = 185;
 const EXTCSD_HS_TIMING_HS: u32 = 1;
 
@@ -186,12 +187,13 @@ pub enum Error {
     NoSectorMode,
 }
 
-/// NXP USDHC block device for eMMC (read-only, PIO, polling).
+/// NXP USDHC block device for eMMC (read-only, PIO+SDMA, polling).
 pub struct UsdhcDevice {
     base: usize,
     clk_hz: u64,
     sector_count: u64,
     sector_addressing: bool,
+    ddr_mode: bool,
 }
 
 impl UsdhcDevice {
@@ -201,6 +203,7 @@ impl UsdhcDevice {
             clk_hz,
             sector_count: 0,
             sector_addressing: false,
+            ddr_mode: false,
         }
     }
 
@@ -520,6 +523,11 @@ impl UsdhcDevice {
     fn set_clock(&self, freq_hz: u32) {
         self.wait_bits_set(PRES_STATE, PRES_SDSTB, 100_000).ok();
 
+        // When DDR_EN is set the hardware applies an implicit ÷2 after the
+        // programmable dividers.  Compensate by targeting 2× the desired
+        // frequency so the bus clock comes out correct.
+        let target = if self.ddr_mode { freq_hz * 2 } else { freq_hz };
+
         let sdhc_clk = self.clk_hz as u32;
         let mut prediv = 1u32;
         let mut div = 1u32;
@@ -527,13 +535,13 @@ impl UsdhcDevice {
         while prediv < 256 {
             let mut d = 1u32;
             while d <= 16 {
-                if sdhc_clk / (prediv * d) <= freq_hz {
+                if sdhc_clk / (prediv * d) <= target {
                     div = d;
                     break;
                 }
                 d += 1;
             }
-            if sdhc_clk / (prediv * div) <= freq_hz {
+            if sdhc_clk / (prediv * div) <= target {
                 break;
             }
             prediv <<= 1;
@@ -969,6 +977,21 @@ impl UsdhcDevice {
             | EXTCSD_CMD_SET_NORMAL;
         self.send_cmd(CMD6_SWITCH, hs_arg, RSPTYP_48_BUSY)?;
         self.wait_tran_state()?;
+        self.set_clock(MMC_HS_FREQ);
+
+        // Switch to DDR 8-bit mode for double data rate at 52 MHz
+        let ddr_arg = EXTCSD_WRITE_BYTES
+            | extcsd_cmd(EXTCSD_BUS_WIDTH)
+            | extcsd_value(EXTCSD_BUS_WIDTH_DDR_8)
+            | EXTCSD_CMD_SET_NORMAL;
+        self.send_cmd(CMD6_SWITCH, ddr_arg, RSPTYP_48_BUSY)?;
+        self.wait_tran_state()?;
+
+        // Enable DDR in the host controller before re-setting the clock;
+        // the hardware applies an implicit ÷2 when DDR_EN is set.
+        let mix = self.read32(MIX_CTRL);
+        self.write32(MIX_CTRL, mix | MIX_DDR_EN);
+        self.ddr_mode = true;
         self.set_clock(MMC_HS_FREQ);
 
         let mut ext_csd = [0u8; SECTOR_SIZE];
