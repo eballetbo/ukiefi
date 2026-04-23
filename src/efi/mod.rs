@@ -309,7 +309,7 @@ pub fn efi_exec(
         address,
     );
 
-    log::info!("Transferring control to loaded image entry {address:#x}");
+    log::trace!("Transferring control to loaded image entry {address:#x}");
     let ptr = address as *const ();
     let code: extern "efiapi" fn(Handle, *mut efi::SystemTable) -> Status =
         // SAFETY: Entry point address was validated during PE loading; calling convention matches the EFI ABI.

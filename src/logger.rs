@@ -28,9 +28,5 @@ impl log::Log for Logger {
 
 pub fn init() {
     log::set_logger(&Logger).expect("Failed to set logger");
-    if cfg!(debug_assertions) {
-        log::set_max_level(log::LevelFilter::Trace);
-    } else {
-        log::set_max_level(log::LevelFilter::Error);
-    }
+    log::set_max_level(log::LevelFilter::Trace);
 }

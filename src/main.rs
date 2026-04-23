@@ -122,7 +122,7 @@ fn boot_from_block(
             return Err(Error::Fat(err));
         }
     };
-    log::info!("Found bootloader: {}", efi::EFI_BOOT_PATH);
+    log::trace!("Found bootloader: {}", efi::EFI_BOOT_PATH);
 
     let mut l = pe::Loader::new(&mut file);
 
@@ -170,7 +170,7 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
     #[cfg(not(feature = "platform-s32g"))]
     serial::PORT.borrow_mut().init();
     logger::init();
-    log::trace!("SIMD, MMU, serial initialized");
+    log::info!("Booting ukiefi v{}", env!("CARGO_PKG_VERSION"));
 
     let info = fdt::StartInfo::new(
         x0,
@@ -193,7 +193,6 @@ pub extern "C" fn rust64_start(x0: *const u8) -> ! {
 
 
 fn main(info: &dyn bootinfo::Info) -> ! {
-    log::info!("Booting ukiefi v{} ({})", env!("CARGO_PKG_VERSION"), info.name());
 
     #[cfg(feature = "platform-s32g")]
     boot_via_emmc(info);
@@ -216,9 +215,6 @@ fn boot_via_emmc(info: &dyn bootinfo::Info) {
         log::error!("eMMC init failed: {e:?}");
         return;
     }
-    log::info!("eMMC: {} sectors ({} MiB)", emmc.capacity_sectors(),
-        emmc.capacity_sectors() / 2048);
-
     if let Err(e) = boot_from_block(&emmc, info) {
         log::error!("eMMC boot failed: {e:?}");
     }

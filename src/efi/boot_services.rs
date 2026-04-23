@@ -624,13 +624,13 @@ fn load_qspi_dtb() -> Option<*const u8> {
         }
     }
 
-    log::info!("Using board DTB from QSPI ({} bytes at {:#x})", total_size, platform::QSPI_DTB_ADDR);
+    log::trace!("Using board DTB from QSPI ({} bytes at {:#x})", total_size, platform::QSPI_DTB_ADDR);
     Some(dst as *const u8)
 }
 
 /// Build the final command line from UKI sections and boot via the native aarch64 protocol.
 fn boot_uki(sections: UkiSections<'_>) -> ! {
-    log::info!("Intercepted UKI, booting Linux natively");
+    log::trace!("Intercepted UKI, booting Linux natively");
     log::trace!(".linux size={}, .initrd size={}, .cmdline size={}",
         sections.linux.len(), sections.initrd.len(), sections.cmdline.len());
 
@@ -672,6 +672,8 @@ pub fn boot_native_aarch64(
 ) -> ! {
     use core::arch::asm;
     use core::ptr::copy;
+
+    log::info!("Transferring control to kernel at {:#x}", KERNEL_LOAD_ADDR);
 
     // SAFETY: Target addresses are within DRAM; cache maintenance ensures
     // coherency before MMU-off transition.  `ptr::copy` is used instead of

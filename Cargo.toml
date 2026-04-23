@@ -41,16 +41,16 @@ log-panic = ["log-serial"]
 efi-var = []
 
 # Platform selection (exactly one must be enabled)
-platform-qemu = []
-platform-qnx = []
-platform-s32g = []
+platform-qemu = ["log-serial", "log-panic"]
+platform-qnx = ["log-serial", "log-panic"]
+platform-s32g = ["log-serial", "log-panic"]
 
 [dependencies]
 bitflags = { version = "2.11.0", default-features = false }
 atomic_refcell = "0.1.13"
 r-efi = { version = "6.0.0" }
 heapless = { version = "0.9.2", default-features = false }
-log = { version = "0.4.29", default-features = false, features = ["release_max_level_error"] }
+log = { version = "0.4.29", default-features = false, features = ["release_max_level_info"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 tock-registers = "0.10.1"
