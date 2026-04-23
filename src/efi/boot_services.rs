@@ -682,21 +682,28 @@ pub fn boot_native_aarch64(
     // UKI is large (e.g. >50 MiB).  Initrd must be copied first — the
     // kernel destination range clobbers the region of the UKI buffer where
     // the initrd source data lives.
+    //
+    // `black_box` prevents LLVM from proving the source and destination
+    // don't alias (they DO overlap), which would let it replace `memmove`
+    // with a forward `memcpy` and corrupt the image.
     unsafe {
-        // Copy initrd BEFORE the kernel: the UKI source buffer may overlap
-        // with KERNEL_LOAD_ADDR, so the 53 MiB kernel copy would clobber the
-        // initrd source data (which sits after .linux in the PE image).
         let initrd_load_addr = INITRD_LOAD_ADDR as *mut u8;
-        copy(initrd_section.as_ptr(), initrd_load_addr, initrd_section.len());
+        copy(
+            core::hint::black_box(initrd_section.as_ptr()),
+            core::hint::black_box(initrd_load_addr),
+            initrd_section.len(),
+        );
 
         let kernel_load_addr = KERNEL_LOAD_ADDR as *mut u8;
-        copy(linux_section.as_ptr(), kernel_load_addr, linux_section.len());
+        copy(
+            core::hint::black_box(linux_section.as_ptr()),
+            core::hint::black_box(kernel_load_addr),
+            linux_section.len(),
+        );
 
         let initrd_start = initrd_load_addr as u64;
         let initrd_end = initrd_start + initrd_section.len() as u64;
 
-        // The original FDT lives in a read-only region.  Write the patched
-        // copy to FDT_PATCH_ADDR, safely below the kernel image.
         let patched_fdt = FDT_PATCH_ADDR as *mut u8;
 
         let fdt_size = match crate::fdt_patcher::patch_chosen(
