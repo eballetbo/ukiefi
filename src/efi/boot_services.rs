@@ -506,6 +506,90 @@ unsafe fn try_parse_uki_from_loaded<'a>(image_base: u64, image_size: u64) -> Opt
     })
 }
 
+/// Configure SIUL2 pads for GMAC0 RGMII mode.
+///
+/// U-Boot's GMAC driver probe applies pinctrl before enabling clocks via SCMI.
+/// The input mux registers (IMCR) route the external PHY's RX_CLK signal to
+/// `GMAC0_EXT_RX`, which ATF's MC_CGM6 mux 2 selects on S32G3.  Without
+/// this routing the mux switch to SELCTL=38 fails because the hardware cannot
+/// verify the clock source.
+///
+/// Pin mapping from ATF DTS `gmac0_pins`, `gmac0_rgmii_pins`, `gmac0_mdio_pins`
+/// groups in `third-party/atf-nxp-auto/fdts/s32g.dtsi`.
+#[cfg(feature = "platform-s32g")]
+fn setup_gmac_pinctrl() {
+    const SIUL2_0_MSCR_BASE: usize = 0x4009_C240;
+    const SIUL2_0_IMCR_BASE: usize = 0x4009_CA40;
+
+    const FUNC0: u32 = 0;
+    const FUNC1: u32 = 1;
+    const FUNC2: u32 = 2;
+
+    const OBE: u32 = 1 << 21;  // Output Buffer Enable
+    const ODE: u32 = 1 << 20;  // Open Drain Enable
+    const IBE: u32 = 1 << 19;  // Input Buffer Enable
+    const SRE: u32 = 4 << 14;  // Slew Rate = 166 MHz (S32CC_FAST_SLEW_166MHZ)
+    const PUS: u32 = 1 << 12;  // Pull-Up Select
+    const PUE: u32 = 1 << 13;  // Pull Enable
+
+    fn mscr(pin: usize) -> usize { SIUL2_0_MSCR_BASE + pin * 4 }
+    fn imcr(pin: usize) -> usize { SIUL2_0_IMCR_BASE + (pin - 512) * 4 }
+
+    fn w(addr: usize, val: u32) {
+        unsafe { core::ptr::write_volatile(addr as *mut u32, val) };
+    }
+
+    // gmac0_mdio_pins: MDC (pin 60, output) and MDIO (pin 61, bidirectional)
+    w(mscr(60), FUNC1 | OBE | SRE);
+    w(mscr(61), FUNC1 | ODE | OBE | IBE | SRE);
+    w(imcr(527), FUNC2);
+
+    // gmac0_rgmii_pins: RGMII TX_CLK (pin 66, output with pull-up)
+    w(mscr(66), FUNC1 | OBE | SRE | PUS | PUE);
+
+    // gmac0_pins grp1: TX data/control (pins 67-71, output)
+    for pin in 67..=71u32 {
+        w(mscr(pin as usize), FUNC1 | OBE | SRE);
+    }
+
+    // gmac0_pins grp2: RX data/control (pins 72-77, input)
+    for pin in 72..=77u32 {
+        w(mscr(pin as usize), FUNC0 | IBE | SRE);
+    }
+
+    // gmac0_pins grp3: input mux routing external signals to GMAC0
+    for &imcr_pin in &[538usize, 529, 530, 531, 532, 533, 534, 535] {
+        w(imcr(imcr_pin), FUNC2);
+    }
+}
+
+/// Pre-enable GMAC0 clocks via SCMI so the Linux `s32-dwmac` driver can probe.
+///
+/// Configures RGMII pinctrl first (so the external RX clock reaches the SoC),
+/// then enables clocks in U-Boot's order: AXI bus clock, RX (rate + enable),
+/// TX (rate + enable), and timestamp.
+#[cfg(feature = "platform-s32g")]
+fn enable_scmi_clocks() {
+    use crate::arch::aarch64::platform;
+
+    setup_gmac_pinctrl();
+
+    const MHZ: u64 = 1_000_000;
+
+    let clocks: &[(u32, u64)] = &[
+        (platform::SCMI_CLK_GMAC0_AXI,      0),           // enable only
+        (platform::SCMI_CLK_GMAC0_RX_RGMII, 125 * MHZ),  // rate + enable
+        (platform::SCMI_CLK_GMAC0_TX_RGMII, 125 * MHZ),  // rate + enable
+        (platform::SCMI_CLK_GMAC0_TS,       200 * MHZ),   // rate + enable
+    ];
+
+    crate::scmi::enable_clocks(
+        platform::SCMI_SHMEM_BASE,
+        platform::SCMI_SMC_FUNC_ID,
+        clocks,
+    );
+}
+
 /// Load the board DTB from the QSPI NOR "DTB" partition (memory-mapped) into DRAM.
 ///
 /// QSPI flash is mapped as Device memory, which has strict access rules (no
@@ -573,6 +657,9 @@ fn boot_uki(sections: UkiSections<'_>) -> ! {
     let fdt_address = load_qspi_dtb().unwrap_or(dram::FDT_START as *const u8);
     #[cfg(not(feature = "platform-s32g"))]
     let fdt_address = dram::FDT_START as *const u8;
+
+    #[cfg(feature = "platform-s32g")]
+    enable_scmi_clocks();
 
     boot_native_aarch64(sections.linux, sections.initrd, &final_cmdline[..len], fdt_address);
 }

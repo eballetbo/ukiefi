@@ -57,6 +57,20 @@ pub const UART_CLOCK_HZ: u64 = 125_000_000;
 pub const QSPI_DTB_ADDR: usize = 0x0138_0000;
 pub const QSPI_DTB_MAX_SIZE: usize = 0x3_0000; // 192 KiB
 
+/// SCMI shared-memory transport buffer (SMT) base address.
+/// From the DT `scmi { shmem = <&scmi_tx_buf> }` → reserved-memory region.
+pub const SCMI_SHMEM_BASE: usize = 0xD000_0000;
+
+/// SMC function ID for SCMI messages (`arm,smc-id` in the DT).
+pub const SCMI_SMC_FUNC_ID: u64 = 0xC200_00FE;
+
+/// SCMI clock IDs for GMAC0 (RGMII mode).
+/// Values from `dt-bindings/clock/s32cc-scmi-clock.h`.
+pub const SCMI_CLK_GMAC0_TS: u32 = 15;
+pub const SCMI_CLK_GMAC0_RX_RGMII: u32 = 18;
+pub const SCMI_CLK_GMAC0_TX_RGMII: u32 = 19;
+pub const SCMI_CLK_GMAC0_AXI: u32 = 24;
+
 /// No virtio on bare-metal S32G.
 pub const VIRTIO_MMIO_BASE: u64 = 0;
 pub const VIRTIO_MMIO_SIZE: u64 = 0;

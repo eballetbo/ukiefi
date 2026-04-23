@@ -48,6 +48,8 @@ mod rtc_pl031;
 mod time;
 mod timer;
 #[cfg(feature = "platform-s32g")]
+mod scmi;
+#[cfg(feature = "platform-s32g")]
 mod uart_linflex;
 #[cfg(feature = "platform-s32g")]
 mod usdhc;
