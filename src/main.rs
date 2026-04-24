@@ -96,6 +96,7 @@ enum Error {
 
 fn boot_from_block(
     device: &dyn block::SectorRead,
+    writer: Option<&dyn block::SectorWrite>,
     info: &dyn bootinfo::Info,
 ) -> Result<(), Error> {
     let (start, end) = match part::find_efi_partition(device) {
@@ -140,7 +141,7 @@ fn boot_from_block(
     }
 
     log::trace!("Executable loaded");
-    efi::efi_exec(entry_addr, load_addr, size, info, &f, device);
+    efi::efi_exec(entry_addr, load_addr, size, info, &f, device, writer);
     Ok(())
 }
 
@@ -156,11 +157,34 @@ fn boot_from_device(
         "Virtio block device configured, capacity: {} sectors",
         device.get_capacity()
     );
-    boot_from_block(device, info)
+    boot_from_block(device, Some(device), info)
+}
+
+/// Drive GPIO6 LOW as a boot timing marker.
+///
+/// ATF BL2 drives GPIO6 HIGH at its entry; this falling edge marks
+/// the instant ukiefi begins executing.
+#[cfg(feature = "platform-s32g")]
+fn gpio6_timing_marker() {
+    const SIUL2_0_BASE: usize = 0x4009_C000;
+    const MSCR6: usize = SIUL2_0_BASE + 0x240 + 6 * 4;
+    const PGPDO0: usize = SIUL2_0_BASE + 0x1700;
+    const OBE: u32 = 1 << 21;
+    const PIN6_BIT: u32 = 1 << 25;
+
+    // SAFETY: SIUL2 is in the always-on power domain and is accessible at
+    // its physical address before the MMU is enabled (identity-mapped later).
+    unsafe {
+        core::ptr::write_volatile(MSCR6 as *mut u32, OBE);
+        let val = core::ptr::read_volatile(PGPDO0 as *const u32);
+        core::ptr::write_volatile(PGPDO0 as *mut u32, val & !PIN6_BIT);
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn rust64_start(x0: *const u8) -> ! {
+    #[cfg(feature = "platform-s32g")]
+    gpio6_timing_marker();
     timer::capture_boot_tick();
     arch::aarch64::simd::setup_simd();
     arch::aarch64::paging::setup();
@@ -215,7 +239,7 @@ fn boot_via_emmc(info: &dyn bootinfo::Info) {
         log::error!("eMMC init failed: {e:?}");
         return;
     }
-    if let Err(e) = boot_from_block(&emmc, info) {
+    if let Err(e) = boot_from_block(&emmc, Some(&emmc), info) {
         log::error!("eMMC boot failed: {e:?}");
     }
 }

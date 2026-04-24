@@ -22,7 +22,17 @@ impl MemoryRegion {
         }
     }
 
-    /// Expose a section of the memory region as a slice
+    /// Expose a section of the memory region as a read-only slice
+    pub fn as_slice<T>(&self, offset: u64, length: u64) -> &[T] {
+        debug_assert!(
+            (offset + (length * core::mem::size_of::<T>() as u64)) <= self.length,
+            "as_slice OOB: base={:#x} off={:#x} len={length:#x} sizeof={} region={:#x}",
+            self.base, offset, core::mem::size_of::<T>(), self.length
+        );
+        unsafe { core::slice::from_raw_parts((self.base + offset) as *const T, length as usize) }
+    }
+
+    /// Expose a section of the memory region as a mutable slice
     pub fn as_mut_slice<T>(&mut self, offset: u64, length: u64) -> &mut [T] {
         debug_assert!(
             (offset + (length * core::mem::size_of::<T>() as u64)) <= self.length,

@@ -217,6 +217,7 @@ pub fn efi_exec(
     info: &dyn bootinfo::Info,
     fs: &crate::fat::Filesystem,
     block: &dyn crate::block::SectorRead,
+    writer: Option<&dyn crate::block::SectorWrite>,
 ) {
     let vendor_data = 0u32;
 
@@ -292,7 +293,14 @@ pub fn efi_exec(
                 *const dyn crate::block::SectorRead,
                 &dyn crate::block::SectorRead,
             >(ptr);
-        block::populate_block_wrappers(BLOCK_WRAPPERS.get_mut(), block_ref)
+        let writer_ref = writer.map(|w| {
+            let ptr = w as *const dyn crate::block::SectorWrite;
+            core::mem::transmute::<
+                *const dyn crate::block::SectorWrite,
+                &dyn crate::block::SectorWrite,
+            >(ptr)
+        });
+        block::populate_block_wrappers(BLOCK_WRAPPERS.get_mut(), block_ref, writer_ref)
     };
 
     let wrapped_fs = file::FileSystemWrapper::new(fs, efi_part_id);

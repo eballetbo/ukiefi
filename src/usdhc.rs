@@ -75,6 +75,7 @@ const PRES_CIHB: u32 = 1 << 0;
 const PRES_CDIHB: u32 = 1 << 1;
 const PRES_DLA: u32 = 1 << 2;
 const PRES_SDSTB: u32 = 1 << 3;
+const PRES_BWEN: u32 = 1 << 10;
 const PRES_BREN: u32 = 1 << 11;
 
 // --- PROT_CTRL ---
@@ -144,6 +145,7 @@ const CMD12_STOP_TRANSMISSION: u32 = 12;
 const CMD13_SEND_STATUS: u32 = 13;
 const CMD17_READ_SINGLE: u32 = 17;
 const CMD18_READ_MULTIPLE: u32 = 18;
+const CMD24_WRITE_SINGLE: u32 = 24;
 
 // --- OCR bits ---
 const OCR_POWERUP: u32 = 1 << 31;
@@ -748,6 +750,86 @@ impl UsdhcDevice {
         Ok(())
     }
 
+    /// Issue a single-block data-write command via PIO (programmed I/O).
+    fn send_write_cmd_pio(
+        &self,
+        cmd_idx: u32,
+        arg: u32,
+        buf: &[u8],
+    ) -> Result<(), Error> {
+        let total_words = SECTOR_SIZE / 4;
+
+        self.write32(INT_STATUS, 0xFFFF_FFFF);
+        self.wait_bits_clear(PRES_STATE, PRES_CIHB | PRES_CDIHB | PRES_DLA, 500_000)?;
+
+        let mut mix = self.read32(MIX_CTRL);
+        mix &= MIX_DDR_EN;
+        // No MIX_DTDSEL: direction = host-to-card (write)
+        self.write32(MIX_CTRL, mix);
+
+        self.write32(BLK_ATT, blk_att_blkcnt(1) | blk_att_blksize(SECTOR_SIZE as u32));
+
+        let xfr = cmd_index(cmd_idx)
+            | cmd_rsptyp(RSPTYP_48)
+            | CMD_DPSEL
+            | CMD_CICEN
+            | CMD_CCCEN;
+        self.write32(CMDARG, arg);
+        self.write32(CMD_XFR_TYP, xfr);
+
+        let start = crate::timer::elapsed_us();
+        loop {
+            let st = self.read32(INT_STATUS);
+            if st & INT_CMD_ERROR != 0 {
+                self.write32(INT_STATUS, INT_CMD_ERROR);
+                self.reset_cmd_line();
+                return Err(Error::CommandError(st & INT_CMD_ERROR));
+            }
+            if st & INT_CC != 0 {
+                self.write32(INT_STATUS, INT_CC);
+                break;
+            }
+            if crate::timer::elapsed_us().wrapping_sub(start) > 1_000_000 {
+                return Err(Error::Timeout);
+            }
+        }
+
+        // PIO: write data to DATA_PORT one word at a time
+        let fifo = (self.base + DATA_PORT) as *mut u32;
+        let mut off = 0usize;
+        let mut words_left = total_words;
+        while words_left > 0 {
+            self.wait_bits_set(PRES_STATE, PRES_BWEN, 1_000_000)?;
+            let burst = core::cmp::min(words_left, 128);
+            for _ in 0..burst {
+                let val = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                unsafe { fifo.write_volatile(val) };
+                off += 4;
+            }
+            words_left -= burst;
+        }
+
+        // Wait for transfer complete
+        let start = crate::timer::elapsed_us();
+        loop {
+            let st = self.read32(INT_STATUS);
+            if st & INT_DATA_ERROR != 0 {
+                self.write32(INT_STATUS, INT_DATA_ERROR);
+                self.reset_data_line();
+                return Err(Error::DataError(st & INT_DATA_ERROR));
+            }
+            if st & INT_TC != 0 {
+                self.write32(INT_STATUS, INT_TC);
+                break;
+            }
+            if crate::timer::elapsed_us().wrapping_sub(start) > 2_000_000 {
+                return Err(Error::Timeout);
+            }
+        }
+
+        Ok(())
+    }
+
     /// Issue a multi-block data-read command via SDMA and wait for transfer complete.
     /// Used for large bulk reads (CMD18) where DMA throughput matters.
     fn send_data_cmd_dma(
@@ -1089,5 +1171,20 @@ impl SectorRead for UsdhcDevice {
 
     fn capacity_sectors(&self) -> u64 {
         self.sector_count
+    }
+}
+
+impl block::SectorWrite for UsdhcDevice {
+    fn write(&self, sector: u64, data: &mut [u8]) -> Result<(), block::Error> {
+        if data.len() != SECTOR_SIZE {
+            return Err(block::Error::InvalidDataBufSize);
+        }
+        let addr = if self.sector_addressing { sector } else { sector * SECTOR_SIZE as u64 };
+        self.send_write_cmd_pio(CMD24_WRITE_SINGLE, addr as u32, data)
+            .map_err(|_| block::Error::BlockIO)
+    }
+
+    fn flush(&self) -> Result<(), block::Error> {
+        Ok(())
     }
 }
