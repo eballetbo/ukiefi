@@ -160,10 +160,11 @@ fn boot_from_device(
     boot_from_block(device, Some(device), info)
 }
 
-/// Drive GPIO6 LOW as a boot timing marker.
+/// Toggle GPIO6 as a boot timing marker.
 ///
-/// ATF BL2 drives GPIO6 HIGH at its entry; this falling edge marks
-/// the instant ukiefi begins executing.
+/// Each boot stage toggles the pin so the scope shows an edge regardless
+/// of the previous level. ATF BL2 drives the first edge; this toggle
+/// marks the instant ukiefi begins executing.
 #[cfg(feature = "platform-s32g")]
 fn gpio6_timing_marker() {
     const SIUL2_0_BASE: usize = 0x4009_C000;
@@ -177,7 +178,7 @@ fn gpio6_timing_marker() {
     unsafe {
         core::ptr::write_volatile(MSCR6 as *mut u32, OBE);
         let val = core::ptr::read_volatile(PGPDO0 as *const u32);
-        core::ptr::write_volatile(PGPDO0 as *mut u32, val & !PIN6_BIT);
+        core::ptr::write_volatile(PGPDO0 as *mut u32, val ^ PIN6_BIT);
     }
 }
 

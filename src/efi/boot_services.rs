@@ -731,6 +731,17 @@ pub fn boot_native_aarch64(
         }
         asm!("dsb sy", "isb");
 
+        // GPIO6 boot timing marker: toggle right before jumping to the
+        // kernel.  Paired with the toggle at `rust64_start`, this second
+        // edge brackets ukiefi execution on a scope.
+        #[cfg(feature = "platform-s32g")]
+        {
+            const SIUL2_0_PGPDO0: usize = 0x4009_D700;
+            const PIN6_BIT: u32 = 1 << 25;
+            let val = core::ptr::read_volatile(SIUL2_0_PGPDO0 as *const u32);
+            core::ptr::write_volatile(SIUL2_0_PGPDO0 as *mut u32, val ^ PIN6_BIT);
+        }
+
         asm!(
             "mrs x4, sctlr_el1",
             "bic x4, x4, #1",        // Clear M bit (MMU OFF)
