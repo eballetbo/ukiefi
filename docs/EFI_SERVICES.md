@@ -65,7 +65,7 @@ Runtime services remain available after the OS has taken control of the hardware
 
 These protocols are registered on handles and satisfy the EFI bootloader requirements:
 
-* **`BlockIoProtocol`**: Raw sector access to Virtio-PCI block devices.
+* **`BlockIoProtocol`**: Read/write sector access to block devices (Virtio-PCI, USDHC/eMMC).
 * **`SimpleFileSystemProtocol`**: FAT12/FAT16/FAT32 file-level access.
 * **`DevicePathProtocol`**: Binary identification and path resolution.
 * **`LoadedImageProtocol`**: Information regarding the memory footprint of the current image.
