@@ -1,5 +1,14 @@
 # UKIEFI
 
+> **WARNING: Unsupported Engineering Sample -- Use At Your Own Risk**
+>
+> This project is an **experimental prototype** created for research and
+> exploration purposes only.  It is **not** production-ready, **not**
+> officially supported, and comes with **no warranties or guarantees** of
+> any kind.  APIs, boot behavior, and hardware support may change or
+> break without notice.  If you use this code, you accept full
+> responsibility for any consequences.
+
 A minimal, Rust-based UEFI firmware for AArch64 that bridges platform
 firmware and [ukiboot](https://gitlab.com/CentOS/automotive/src/ukiboot)
 to boot Linux Unified Kernel Images (UKI) in the
@@ -27,8 +36,8 @@ Platform firmware ──> ukiefi ──> ukiboot ──> UKI ──> Linux
   Info) to satisfy ukiboot without the overhead of EDK2/OVMF.
 * **AArch64 native:** MMU setup, SIMD enable, PL011 serial, PL031
   RTC, virtio-blk (MMIO and PCI).
-* **Multi-platform:** Supports QEMU AArch64 `virt` and QNX Hypervisor
-  7.1 guests, with a platform abstraction layer for adding new targets.
+* **Multi-platform:** Supports QEMU AArch64 `virt`, QNX Hypervisor
+  7.1 guests, and NXP S32G bare-metal (ATF BL33).
 * **UKI interception:** Detects Unified Kernel Images at `LoadImage`
   time and can bypass the EFI stub to boot Linux natively.
 
@@ -50,12 +59,16 @@ No manual toolchain setup is needed.
 # QEMU (default platform)
 cargo build --release
 
+# NXP S32G
+cargo build-s32g --release
+
 # QNX Hypervisor
 cargo build-qnx --release
 ```
 
 Binaries are produced at:
 - `target/aarch64-unknown-none/release/ukiefi-qemu`
+- `target/aarch64-unknown-none/release/ukiefi-s32g`
 - `target/aarch64-unknown-none/release/ukiefi-qnx`
 
 ### Quick Start (QEMU)
@@ -69,16 +82,19 @@ transport selection, QNX instructions, and troubleshooting.
 
 ## Supported Platforms
 
-| Platform              | Storage Transport | UART   | RTC   |
-|-----------------------|-------------------|--------|-------|
-| QEMU AArch64 `virt`  | virtio-blk (PCI or MMIO) | PL011 | PL031 |
-| QNX Hypervisor 7.1   | virtio-blk (MMIO) | PL011 | --    |
+| Platform              | Storage Transport        | UART     | RTC   |
+|-----------------------|--------------------------|----------|-------|
+| QEMU AArch64 `virt`  | virtio-blk (PCI or MMIO) | PL011    | PL031 |
+| NXP S32G (ATF BL33)  | eMMC via USDHC (DDR52)   | LinFlexD | --    |
+| QNX Hypervisor 7.1   | virtio-blk (MMIO)        | PL011    | --    |
 
 ## Documentation
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) -- boot flow, memory
   layout, and AArch64 constraints
 * [docs/qemu/ARCHITECTURE.md](docs/qemu/ARCHITECTURE.md) -- QEMU
+  platform details
+* [docs/s32g/ARCHITECTURE.md](docs/s32g/ARCHITECTURE.md) -- NXP S32G
   platform details
 * [docs/qnx/ARCHITECTURE.md](docs/qnx/ARCHITECTURE.md) -- QNX
   Hypervisor platform details
