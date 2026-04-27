@@ -3,8 +3,9 @@
 
 //! Platform constants for NXP S32G SoC (bare-metal, ATF BL33).
 //!
-//! ATF loads ukiefi as BL33 from FIP on eMMC, entering at EL2 with the
-//! FDT pointer in x0.  The default BL33 entry point is `0xF8FA_0000`
+//! ATF loads ukiefi as BL33 from FIP on QSPI, entering at EL1 or EL2
+//! (configurable via `S32_BL33_AT_EL2` in ATF build) with the FDT
+//! pointer in x0.  The default BL33 entry point is `0xF8FA_0000`
 //! (configurable via `BL33_ENTRYPOINT` in ATF build).
 //!
 //! Reference: `third-party/atf-nxp-auto/plat/nxp/s32/s32cc/include/s32cc_platform_def.h`
