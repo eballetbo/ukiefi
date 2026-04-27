@@ -46,8 +46,8 @@ Regardless of platform, ukiefi always performs the same early init:
 4. **FDT parse + relocate** -- The FDT received in x0 is relocated to
    a safe reserved slot at the start of DRAM, then parsed for hardware
    discovery.
-5. **Storage init** -- virtio-blk device(s) configured via PCI or MMIO
-   transport.
+5. **Storage init** -- block device configured (virtio-blk via PCI or
+   MMIO transport on QEMU/QNX, eMMC via USDHC on S32G).
 6. **GPT + FAT** -- EFI System Partition located and mounted.
 7. **PE load** -- `BOOTAA64.EFI` loaded and executed with the
    constructed UEFI System Table.
@@ -86,5 +86,7 @@ instructions:
 
 - **[QEMU AArch64 `virt`](qemu/ARCHITECTURE.md)** -- ATF boot chain,
   PCI ECAM discovery, dual virtio transport (PCI and MMIO), PL031 RTC.
+- **[NXP S32G](s32g/ARCHITECTURE.md)** -- Bare-metal ATF BL33, eMMC via
+  USDHC (DDR52), PERIPH_DFS3 clock configuration, LinFlexD UART.
 - **[QNX Hypervisor 7.1](qnx/ARCHITECTURE.md)** -- Hypervisor guest
   boot, virtio-blk MMIO only, FDT relocation from below `ram_min`.
