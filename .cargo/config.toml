@@ -9,5 +9,5 @@ build-std-features = ["compiler-builtins-mem"]
 runner = "./qemu-runner.sh"
 
 [alias]
-build-qnx = "build --no-default-features --features log-serial,log-panic,platform-qnx"
-build-s32g = "build --no-default-features --features log-serial,log-panic,platform-s32g"
+build-qnx = "build --no-default-features --features platform-qnx"
+build-s32g = "build --no-default-features --features platform-s32g"
